@@ -6,6 +6,10 @@ A version heading may carry a short release-title summary after an em-dash — `
 
 ## [Unreleased]
 
+### Added
+
+- **`CLAUDE.md` for contributors using Claude Code (documentation).** Covers the build, test and lint commands, how the engine, graphs and sandbox fit together, and the rules that tests or startup enforce.
+
 ## [0.13.13.3] - 2026-12-22 — Finding-graph intelligence: an evidence-grounded edge judge and root-cause clustering
 
 ### Added
