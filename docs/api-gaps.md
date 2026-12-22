@@ -10,9 +10,9 @@ read/triage/export findings, start/batch/read retests, walk attack paths — has
 real HTTP route (the UI is a pure client of those routes; see
 [`docs/api-integration-guide.md`](./api-integration-guide.md)). The gaps are in
 **integration ergonomics**, not lifecycle coverage: there is no generic event/webhook
-bus for task-lifecycle events, no token refresh, no published machine-readable API
-spec, and uneven pagination/idempotency. None blocks a headless integration; several
-mean more polling and defensive client code than a webhook-first design would need.
+bus for task-lifecycle events, no token refresh, and uneven pagination/idempotency.
+None blocks a headless integration; several mean more polling and defensive client
+code than a webhook-first design would need.
 
 Assessed against [`server/server.go`](../server/server.go),
 [`web/src/lib/api.ts`](../web/src/lib/api.ts),
@@ -50,7 +50,7 @@ general lifecycle event bus.
 
 | Mechanism | Covers | Direction | Gap |
 | --- | --- | --- | --- |
-| **SSE streams** (`/api/exploration/activity/stream`, `/api/logs/stream`, `/api/traffic/stream`) | Live activity **per task**, logs, traffic | Server→client, long-lived connection | Activity stream is per-task (`?task={id}`), so there is **no single "all tasks" firehose**; you open one stream per task. Resumable via `Last-Event-ID`/`since`. |
+| **SSE streams** (`/api/exploration/activity/stream`, `/api/logs/stream`) | Live activity **per task**, logs | Server→client, long-lived connection | Activity stream is per-task (`?task={id}`), so there is **no single "all tasks" firehose**; you open one stream per task. Resumable via `Last-Event-ID`/`since`. |
 | **Notification channels** (`/api/notify/*`) | Finding events only: `finding_created`, `finding_status_changed` | Outbound delivery (channel kinds reported by `/api/notify/meta`; realtime or digest, filterable, rate-limited) | **Finding-only.** No channel event for task started/finished/failed/timeout, for a retest completing, or for an approval becoming pending. |
 
 **What's missing:** a **generic, registerable webhook** for arbitrary lifecycle
@@ -143,11 +143,9 @@ or run them as a task. Export is strong; structured *ingest* is the weak side.
 
 ## 7. Other integration ergonomics
 
-- **No published API spec.** No OpenAPI/Swagger document ships for ARTEX's own API;
-  the contract is the source (`server/server.go`) + the typed client
-  (`web/src/lib/api.ts`, `web/src/lib/types.ts`). Client codegen must be hand-rolled
-  or generated from the TS client. (A generated OpenAPI doc would be a high-value,
-  low-risk addition.)
+- **API spec.** [`docs/openapi.yaml`](./openapi.yaml) describes every route and is
+  generated from the handlers, so clients can be generated from it. The server does
+  not serve it.
 - **Field-name skew.** The TS client camelCases its *inputs* but sends snake_case
   JSON keys (e.g. `categoryId` → `category_id`, `llmProfileIds` → `llm_profile_ids`).
   Integrators must use the **wire** (snake_case) names, documented in the
@@ -174,8 +172,7 @@ JSON, can run tests → retests → findings end to end with no console.
    events — removes the main reason to poll.
 2. **A service-account / long-lived API token** (or refresh) — removes per-client
    re-login logic.
-3. **A published OpenAPI document** — enables client codegen and stable contracts.
-4. **A structured finding-ingest endpoint** (create finding from JSON) — lets
+3. **A structured finding-ingest endpoint** (create finding from JSON) — lets
    external scanners feed ARTEX, closing the import side to match export.
-5. **Pagination on `GET /api/tasks`** (and other currently-unbounded lists) — for
+4. **Pagination on `GET /api/tasks`** (and other currently-unbounded lists) — for
    fleet-scale deployments.

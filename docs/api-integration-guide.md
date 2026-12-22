@@ -13,8 +13,10 @@ which is the most faithful human-readable map of each endpoint's purpose and its
 request/response shapes. The browser UI is a client of exactly these routes — there
 is no hidden control plane.
 
-> There is **no shipped OpenAPI/Swagger document** for ARTEX's own API. This guide
-> plus `web/src/lib/api.ts` and `web/src/lib/types.ts` are the contract. See
+> [`docs/openapi.yaml`](./openapi.yaml) is the OpenAPI 3.0 description of every
+> route: parameters, bodies, responses and permissions. It is generated from the
+> handlers (`go run ./cmd/openapi-gen`) and tests fail when it is out of date. This
+> guide explains how the operations fit together. See
 > [`docs/api-gaps.md`](./api-gaps.md) for a full headless-integration gap analysis.
 
 ---
@@ -208,7 +210,8 @@ send `Authorization: Bearer <token>` and `Accept: text/event-stream`.
 | --- | --- |
 | `GET /api/exploration/activity/stream?task={id}` | Per-task live activity. Each frame is `id: <seq>\ndata: <activityDTO JSON>`. |
 | `GET /api/logs/stream?since=0` | Server logs. |
-| `GET /api/traffic/stream` | Captured HTTP traffic. |
+| `GET /api/side-questions/{requestID}/events` | The answer to one side question. |
+| `GET /api/browser/stream` | The shared browser's status and frames. |
 
 The activity stream is **resumable**: it emits an SSE `id:` line per event, and on
 reconnect you send `Last-Event-ID: <id>` (or `?since=<id>`) to resume exactly where
@@ -472,7 +475,7 @@ curl -sS "${AUTH[@]}" -X POST \
 
 ## 10. Route reference by lifecycle area
 
-The full surface is ~350 routes; this guide covers the lifecycle path end to end.
+The full surface is about 375 routes; this guide covers the lifecycle path end to end.
 The remaining areas (each a block in `server/server.go`, with a matching section in
 `web/src/lib/api.ts`) include: companies & assets (`/api/companies`, `/api/assets`),
 workspace files (`/api/workspace/*`), traffic capture / replay / HAR import-export
@@ -480,11 +483,5 @@ workspace files (`/api/workspace/*`), traffic capture / replay / HAR import-expo
 prompts (`/api/agents/*`), tools & MCP (`/api/tools/*`, `/api/mcp/*`), LLM profiles
 & retry policy (`/api/llm/*`), skills (`/api/skills/*`), users & SSO
 (`/api/users/*`, `/api/settings/oidc` — `Manager`), notifications & chat bridges,
-and token/usage telemetry (`/api/tokens/*`). To enumerate them authoritatively:
-
-```bash
-grep -n 's.handle(mux,' server/server.go
-```
-
-Each line is `<METHOD> /api/...`, its permission, and the Go handler; the
-same-named method in `web/src/lib/api.ts` shows the exact request/response shape.
+and token/usage telemetry (`/api/tokens/*`). [`docs/openapi.yaml`](./openapi.yaml)
+describes all of them; open it in any OpenAPI viewer, or generate a client from it.

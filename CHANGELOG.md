@@ -6,6 +6,10 @@ A version heading may carry a short release-title summary after an em-dash — `
 
 ## [Unreleased]
 
+### Added
+
+- **OpenAPI description of the whole HTTP API.** `docs/openapi.yaml` (OpenAPI 3.0) describes all 374 operations: parameters, request bodies, response shapes, status codes and the permission each one needs. `go run ./cmd/openapi-gen` generates it from the handlers, and tests fail when it differs from the source or from the registered routes. The API integration guide no longer lists `GET /api/traffic/stream` as a live stream; it returns one page of a WebSocket or SSE exchange's messages as JSON.
+
 ## [0.13.13.3] - 2026-12-22 — Finding-graph intelligence: an evidence-grounded edge judge and root-cause clustering
 
 ### Added
