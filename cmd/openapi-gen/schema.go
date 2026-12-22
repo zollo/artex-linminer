@@ -124,7 +124,8 @@ func (ts *typeSchemas) named(t *types.Named, input bool) *schema {
 		return &schema{Type: "string", Format: "date-time"}
 	case "time.Duration":
 		return &schema{Type: "integer", Format: "int64", Desc: "Nanoseconds."}
-	case "encoding/json.RawMessage", "error":
+	case "encoding/json.RawMessage", "encoding/json/jsontext.Value", "error":
+		// Newer Go versions declare RawMessage as an alias of jsontext.Value.
 		return &schema{}
 	case "encoding/json.Number":
 		return &schema{Type: "number"}
