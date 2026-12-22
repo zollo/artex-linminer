@@ -14,8 +14,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-
-	"github.com/Autumn-27/artex/db"
 )
 
 // Database backup/export and restore for the UI (CHECKPOINT item 2). The whole
@@ -116,9 +114,8 @@ func (s *Server) startDatabaseBackup(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusServiceUnavailable, "pg_dump is not available on the server. The Docker image ships it; a local install needs the postgresql-client package (version 16).")
 		return
 	}
-	dsn, _, err := db.DSN()
-	if err != nil {
-		writeErr(w, http.StatusServiceUnavailable, "database connection is not configured: "+err.Error())
+	if s.pgDSN == "" {
+		writeErr(w, http.StatusServiceUnavailable, "database connection is not configured")
 		return
 	}
 	dir, err := s.ensureBackupDir()
@@ -139,7 +136,7 @@ func (s *Server) startDatabaseBackup(w http.ResponseWriter, r *http.Request) {
 		path:      filepath.Join(dir, filename),
 	}
 	s.backups.add(job)
-	go s.runBackupExport(job.ID, dsn, job.path)
+	go s.runBackupExport(job.ID, s.pgDSN, job.path)
 	snap, _ := s.backups.get(job.ID)
 	writeJSON(w, http.StatusAccepted, snap)
 }
@@ -221,9 +218,8 @@ func (s *Server) restoreDatabaseBackup(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusServiceUnavailable, "pg_restore is not available on the server. The Docker image ships it; a local install needs the postgresql-client package (version 16).")
 		return
 	}
-	dsn, _, err := db.DSN()
-	if err != nil {
-		writeErr(w, http.StatusServiceUnavailable, "database connection is not configured: "+err.Error())
+	if s.pgDSN == "" {
+		writeErr(w, http.StatusServiceUnavailable, "database connection is not configured")
 		return
 	}
 	dir, err := s.ensureBackupDir()
@@ -279,7 +275,7 @@ func (s *Server) restoreDatabaseBackup(w http.ResponseWriter, r *http.Request) {
 		path:      inPath,
 	}
 	s.backups.add(job)
-	go s.runBackupRestore(job.ID, dsn, inPath)
+	go s.runBackupRestore(job.ID, s.pgDSN, inPath)
 	snap, _ := s.backups.get(job.ID)
 	writeJSON(w, http.StatusAccepted, snap)
 }

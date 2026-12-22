@@ -6,6 +6,10 @@ A version heading may carry a short release-title summary after an em-dash — `
 
 ## [Unreleased]
 
+### Fixed
+
+- **Database backup and restore work again in the Docker and Helm installs.** Both jobs failed with `fe_sendauth: no password supplied`: they looked up the database URL when they ran, after startup had removed the password from the server's environment. The server now keeps the URL it read at startup.
+
 ## [0.13.13.6] - 2026-12-24 — Storage efficiency: llm_records dedup, compression & workspace scratch compaction; deception-results UI
 
 ### Added
