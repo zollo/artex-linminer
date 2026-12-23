@@ -38,12 +38,14 @@ type fakeKubeAPI struct {
 	// failPing makes pod list return 403.
 	failPing atomic.Bool
 
-	rv           int            // resourceVersion / uid counter
-	podLinger    int            // GETs a deleted pod stays visible (terminating)
-	terminating  map[string]int // pod name -> remaining GETs
-	failDelete   map[string]bool
-	subprotocols []string // exec subprotocols the server offers
-	preFrames    [][]byte // raw exec frames sent before stdout
+	rv            int // resourceVersion / uid counter
+	quotaRefusals int
+	podQuota      int            // pods a ResourceQuota admits; 0 = no quota
+	podLinger     int            // GETs a deleted pod stays visible (terminating)
+	terminating   map[string]int // pod name -> remaining GETs
+	failDelete    map[string]bool
+	subprotocols  []string // exec subprotocols the server offers
+	preFrames     [][]byte // raw exec frames sent before stdout
 }
 
 func newFakeKubeAPI(t *testing.T) (*fakeKubeAPI, *httptest.Server) {
@@ -131,6 +133,13 @@ func (f *fakeKubeAPI) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		if _, exists := store[n]; exists {
 			http.Error(w, `{"reason":"AlreadyExists"}`, http.StatusConflict)
+			return
+		}
+		if kind == "pods" && f.podQuota > 0 && len(store) >= f.podQuota {
+			f.quotaRefusals++
+			w.WriteHeader(http.StatusForbidden)
+			writeJSON(w, map[string]any{"reason": "Forbidden", "message": fmt.Sprintf(
+				`pods %q is forbidden: exceeded quota: artex-task-pods, requested: pods=1, used: pods=%d, limited: pods=%d`, n, len(store), f.podQuota)})
 			return
 		}
 		f.finalize(kind, n, o)

@@ -69,7 +69,7 @@
               "anyOf": [
                 { "pattern": "_([kK][eE][yY]|[tT][oO][kK][eE][nN]|[pP][aA][sS][sS][wW][oO][rR][dD]|[sS][eE][cC][rR][eE][tT])$" },
                 { "pattern": "^(ARTEX_PG_|ARTEX_RUNNER_|ARTEX_KUBE_|PG)" },
-                { "enum": ["ARTEX_SANDBOX", "ARTEX_JWT_KEY_DIR"] }
+                { "enum": ["ARTEX_SANDBOX", "ARTEX_JWT_KEY_DIR", "ARTEX_TASK_CONCURRENCY"] }
               ]
             }
           },
@@ -109,6 +109,7 @@
       "properties": {
         "runtimeClassName": { "type": "string", "pattern": "^([a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?)?$" },
         "globalDefaultPriorityClass": { "type": "string", "pattern": "^([a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?)?$" },
+        "maxTasks": { "type": "integer", "minimum": 0, "maximum": 1000 },
         "podReadyTimeout": {
           "type": "string",
           "pattern": "^([0-9]+(ms|s|m|h))+$",

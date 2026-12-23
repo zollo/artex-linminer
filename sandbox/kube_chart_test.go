@@ -428,3 +428,54 @@ func TestKubeChartGuards(t *testing.T) {
 		t.Fatalf("checked %d lists and %d init container commands", lists, cmds)
 	}
 }
+
+// TestKubeChartTaskLimit checks the panel's task limit and the pod quota that
+// sandbox.maxTasks renders.
+func TestKubeChartTaskLimit(t *testing.T) {
+	helm := chartHelm(t)
+	for _, c := range []struct {
+		name        string
+		values      []string
+		limit, pods string // empty: not rendered
+	}{
+		{"off by default", nil, "", ""},
+		{"on", []string{`sandbox.maxTasks=4`}, "4", "17"}, // 3 + 2*(4+3)
+		{"external database", []string{`sandbox.maxTasks=4`, `postgres.enabled=false`, `postgres.external.host="db"`}, "4", "16"},     // 2 + 2*(4+3)
+		{"retests", []string{`sandbox.maxTasks=4`, `panel.env={"ARTEX_RETEST_CONCURRENCY":"1"}`}, "4", "13"},                          // 3 + 2*(4+1)
+		{"invalid retests", []string{`sandbox.maxTasks=4`, `panel.env={"ARTEX_RETEST_CONCURRENCY":"x"}`}, "4", "17"},                  // the panel uses 3
+		{"retests above the panel's cap", []string{`sandbox.maxTasks=4`, `panel.env={"ARTEX_RETEST_CONCURRENCY":"100"}`}, "4", "139"}, // 3 + 2*(4+64)
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			out, err := helmTemplate(helm, append(slices.Clone(chartK3s), c.values...))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var limit, pods string
+			dec := yaml.NewDecoder(bytes.NewReader(out))
+			for {
+				var doc map[string]any
+				if err := dec.Decode(&doc); errors.Is(err, io.EOF) {
+					break
+				} else if err != nil {
+					t.Fatal(err)
+				}
+				switch {
+				case doc["kind"] == "ResourceQuota":
+					pods, _ = dig(doc, "spec", "hard", "pods").(string)
+				case doc["kind"] == "Deployment" && dig(doc, "metadata", "name") == "rel-artex-panel":
+					for _, e := range dig(doc, "spec", "template", "spec", "containers", 0, "env").([]any) {
+						if dig(e, "name") == "ARTEX_TASK_CONCURRENCY" {
+							limit, _ = dig(e, "value").(string)
+						}
+					}
+				}
+			}
+			if limit != c.limit || pods != c.pods {
+				t.Errorf("limit %q, quota %q pods; want %q, %q", limit, pods, c.limit, c.pods)
+			}
+		})
+	}
+	if _, err := helmTemplate(helm, append(slices.Clone(chartK3s), `panel.env={"ARTEX_TASK_CONCURRENCY":"9"}`)); err == nil {
+		t.Error("panel.env may set the limit past the quota")
+	}
+}

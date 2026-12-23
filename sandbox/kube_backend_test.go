@@ -795,3 +795,63 @@ func TestKubeIsolationProbesMustFailToConnect(t *testing.T) {
 		}
 	}
 }
+
+func TestKubeWaitsForRoomInQuota(t *testing.T) {
+	f, srv := newFakeKubeAPI(t)
+	b := newTestKubeBackend(t, f, srv, func(c *KubeConfig) { c.PodReadyTimeout = 30 * time.Second })
+	f.podQuota = 2
+	ctx := context.Background()
+	if _, err := b.Exec(ctx, "t1", execReq("true")); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, err := b.Exec(ctx, "t2", execReq("true"))
+		done <- err
+	}()
+	refused := func() bool {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		return f.quotaRefusals > 0
+	}
+	for !refused() {
+		select {
+		case err := <-done:
+			t.Fatalf("second task did not meet the quota: %v", err)
+		case <-time.After(5 * time.Millisecond):
+		}
+	}
+	if err := b.Delete(ctx, "t1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatalf("second task after the first one's pods are gone: %v", err)
+	}
+}
+
+func TestKubeFullQuotaFailsWithItsReason(t *testing.T) {
+	f, srv := newFakeKubeAPI(t)
+	b := newTestKubeBackend(t, f, srv, func(c *KubeConfig) { c.PodReadyTimeout = 50 * time.Millisecond })
+	f.podQuota = 1 // room for the proxy only
+	_, err := b.Exec(context.Background(), "t1", execReq("true"))
+	if err == nil || !strings.Contains(err.Error(), "namespace quota is full") || IsUnavailable(err) {
+		t.Fatalf("exec under a full quota = %v", err)
+	}
+	for _, kind := range []string{"pods", "services", "networkpolicies"} {
+		if n := f.count(kind); n != 0 {
+			t.Errorf("%d %s left after the failed setup", n, kind)
+		}
+	}
+}
+
+func TestKubeAPIErrorQuota(t *testing.T) {
+	for body, want := range map[string]bool{
+		`{"reason":"Forbidden","message":"pods \"a\" is forbidden: exceeded quota: q, requested: pods=1, used: pods=9, limited: pods=9"}`: true,
+		`{"reason":"Forbidden","message":"pods is forbidden: User \"x\" cannot create resource \"pods\""}`:                                false,
+		`{"reason":"Forbidden","message":"pods \"a\" is forbidden: failed quota: q: must specify limits.cpu for: worker"}`:                false,
+	} {
+		if e, _ := newKubeAPIError(http.StatusForbidden, strings.NewReader(body)); e.Quota != want {
+			t.Errorf("Quota = %v for %s", e.Quota, body)
+		}
+	}
+}

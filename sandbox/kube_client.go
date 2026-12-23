@@ -89,6 +89,7 @@ func (c *kubeClient) token() (string, error) {
 type kubeAPIError struct {
 	Code   int
 	Reason string
+	Quota  bool // a ResourceQuota has no room for the object
 }
 
 func (e *kubeAPIError) Error() string {
@@ -100,13 +101,17 @@ var kubeReasonRE = regexp.MustCompile(`^[A-Za-z]{1,64}$`)
 func newKubeAPIError(code int, body io.Reader) (*kubeAPIError, string) {
 	raw, _ := io.ReadAll(io.LimitReader(body, 4096))
 	var st struct {
-		Reason string `json:"reason"`
+		Reason  string `json:"reason"`
+		Message string `json:"message"`
 	}
 	_ = json.Unmarshal(raw, &st)
 	if !kubeReasonRE.MatchString(st.Reason) {
 		st.Reason = ""
 	}
-	return &kubeAPIError{Code: code, Reason: st.Reason}, string(raw)
+	// The API has no field for it: quota refusals are 403 Forbidden, as RBAC and
+	// admission policy ones are.
+	quota := code == http.StatusForbidden && strings.Contains(st.Message, "exceeded quota: ")
+	return &kubeAPIError{Code: code, Reason: st.Reason, Quota: quota}, string(raw)
 }
 
 func isKubeStatus(err error, code int) bool {
@@ -148,7 +153,7 @@ func (c *kubeClient) do(ctx context.Context, method, apiPath string, body, out a
 	defer resp.Body.Close()
 	if resp.StatusCode >= 300 {
 		ae, raw := newKubeAPIError(resp.StatusCode, resp.Body)
-		if ae.Code != http.StatusNotFound && ae.Code != http.StatusConflict {
+		if ae.Code != http.StatusNotFound && ae.Code != http.StatusConflict && !ae.Quota { // createPod logs a full quota
 			log.Printf("[runner] kubernetes API %s %s: HTTP %d: %.512s", method, apiPath, ae.Code, raw)
 		}
 		return ae

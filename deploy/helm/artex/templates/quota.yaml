@@ -1,0 +1,19 @@
+{{- with int .Values.sandbox.maxTasks }}
+{{- /* Every task and every running retest has two pods: worker and egress
+       proxy. The chart's own pods count too. Pods, not CPU and memory: each task
+       pod has fixed limits, so this caps those as well, and the pods of the chart
+       need no particular resource values. */}}
+{{- $own := ternary 3 2 $.Values.postgres.enabled }}
+{{- $retests := 3 }}
+{{- $env := dig "ARTEX_RETEST_CONCURRENCY" "" ($.Values.panel.env | default dict) }}
+{{- if regexMatch "^[1-9][0-9]{0,8}$" $env }}{{ $retests = min 64 (atoi $env) }}{{ end }}
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  name: {{ include "artex.fullname" $ }}-task-pods
+  labels:
+    {{- include "artex.labels" (list $ "runner") | nindent 4 }}
+spec:
+  hard:
+    pods: {{ add $own (mul 2 (add . $retests)) | toString | quote }}
+{{- end }}
