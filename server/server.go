@@ -529,6 +529,9 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		o(s)
 	}
 	s.engine.SetKillSwitchConfig(dataDir, s.execPriv)
+	if s.sandboxClient != nil {
+		s.sandboxClient = newSandboxTracker(s.sandboxClient)
+	}
 	s.engine.SetSandbox(s.sandboxClient, s.sandboxMode, dataDir)
 	if s.sandboxMode != "" {
 		agent.SetSandboxExecutor(&agent.SandboxExecutor{
@@ -677,6 +680,7 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 	go s.reconcileConcurrency()
 	s.startTaskArchiveWorker()
 	s.startTaskRetentionSweeper()
+	s.startSandboxReleaser()
 	s.startLLMRecordRetentionSweeper()
 	s.startLLMBlockDedupSweeper()
 	s.startLLMBlockZstdSweeper()

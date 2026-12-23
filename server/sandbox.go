@@ -81,6 +81,10 @@ func (s *Server) checkSandboxReady(ctx context.Context) error {
 	return nil
 }
 
+// sandboxReleaseTimeout bounds the removal of one task's sandbox. Kubernetes
+// cleanup waits for both worker and proxy Pod deletion.
+const sandboxReleaseTimeout = 2 * time.Minute
+
 // Kill stops commands but keeps the worker's bind/subPath mount and proxy alive.
 // Directory staging needs Delete to finish first; an uncertain cleanup must
 // leave the task files untouched so the operation can be retried.
@@ -91,8 +95,7 @@ func (s *Server) releaseTaskSandbox(ctx context.Context, taskID string) error {
 	if s.sandboxClient == nil {
 		return fmt.Errorf("release task %s sandbox: %w", taskID, sandbox.ErrRunnerUnavailable)
 	}
-	// Kubernetes cleanup waits for both worker and proxy Pod deletion.
-	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	ctx, cancel := context.WithTimeout(ctx, sandboxReleaseTimeout)
 	defer cancel()
 	if _, err := s.sandboxClient.Delete(ctx, taskID); err != nil && !errors.Is(err, sandbox.ErrNotFound) {
 		return fmt.Errorf("release task %s sandbox: %w", taskID, err)
