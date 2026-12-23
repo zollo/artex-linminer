@@ -257,7 +257,7 @@ func (w *walker) value(e ast.Expr, sc *scope, depth int) *schema {
 		return w.mapLiteral(lit, m, sc, depth)
 	}
 	if !dynamic(t) {
-		s := w.types.of(t, false)
+		s := w.typeSchemas.of(t, false)
 		if isLit || isMake(e) {
 			c := *s
 			c.Nullable = false
@@ -312,7 +312,7 @@ func (w *walker) mapLiteral(lit *ast.CompositeLit, m *types.Map, sc *scope, dept
 		out.Props = append(out.Props, &property{Name: keys[0], Schema: v, Required: true})
 	}
 	if len(lit.Elts) == 0 && !dynamic(m) {
-		out.Extra = w.types.of(m.Elem(), false)
+		out.Extra = w.typeSchemas.of(m.Elem(), false)
 	}
 	return out
 }
@@ -443,7 +443,7 @@ func (w *walker) callValue(e ast.Expr, index int, base *schema, sc *scope, depth
 				t = tup.At(0).Type()
 			}
 			if !dynamic(t) {
-				return w.types.of(t, false)
+				return w.typeSchemas.of(t, false)
 			}
 		}
 		return base
@@ -466,7 +466,7 @@ func (w *walker) callValue(e ast.Expr, index int, base *schema, sc *scope, depth
 	}
 	if fn := w.callee(call); fn != nil {
 		if res := fn.Signature().Results(); index < res.Len() && !dynamic(res.At(index).Type()) {
-			return w.types.of(res.At(index).Type(), false)
+			return w.typeSchemas.of(res.At(index).Type(), false)
 		}
 	}
 	var out *schema

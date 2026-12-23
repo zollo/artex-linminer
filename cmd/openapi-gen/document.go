@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"fmt"
+	"net/http"
 	"regexp"
 	"slices"
 	"sort"
@@ -428,16 +429,16 @@ func (d *document) requestBody(r *route) *object {
 	return obj("required", !optional, "content", obj("application/json", obj("schema", s.yaml())))
 }
 
-func (d *document) responses(r *route, id string) *object {
+func (d *document) responses(r *route, id string) map[string]*object {
 	codes := mapKeys(r.responses)
 	sort.Ints(codes)
-	out := &object{}
+	out := map[string]*object{}
 	success := false
 	for _, code := range codes {
 		success = success || code > 0 && code < 400
 	}
 	if !success {
-		out.set("200", obj("description", "OK"))
+		out["200"] = obj("description", "OK")
 	}
 	auth := map[string]bool{}
 	for _, code := range codes {
@@ -450,34 +451,21 @@ func (d *document) responses(r *route, id string) *object {
 			key = "default"
 		}
 		auth[key] = true
-		out.set(key, d.response(code, resp, id))
+		out[key] = d.response(code, resp, id)
 	}
 	if r.Perm != "Public" {
-		out.set("401", obj("$ref", "#/components/responses/Unauthorized"))
+		out["401"] = obj("$ref", "#/components/responses/Unauthorized")
 	}
 	if r.Perm == "Manager" && !auth["403"] {
-		out.set("403", obj("$ref", "#/components/responses/ManagerOnly"))
+		out["403"] = obj("$ref", "#/components/responses/ManagerOnly")
 	}
-	return sortedCodes(out)
-}
-
-func sortedCodes(o *object) *object {
-	idx := make([]int, len(o.keys))
-	for i := range idx {
-		idx[i] = i
-	}
-	sort.Slice(idx, func(a, b int) bool { return o.keys[idx[a]] < o.keys[idx[b]] }) // "default" sorts last
-	out := &object{}
-	for _, i := range idx {
-		out.set(o.keys[i], o.values[i])
-	}
-	return out
+	return out // yaml sorts map keys; "default" comes last
 }
 
 func (d *document) response(code int, resp *response, id string) *object {
 	desc := "Error"
 	if code > 0 {
-		desc = statusText(code)
+		desc = http.StatusText(code)
 	}
 	if len(resp.messages) > 0 {
 		desc += ". Messages include: " + strings.Join(quoteAll(resp.messages), ", ") + "."

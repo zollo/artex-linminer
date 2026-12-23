@@ -1,11 +1,11 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"go/ast"
 	"go/token"
 	"go/types"
-	"net/http"
 	"slices"
 	"strings"
 )
@@ -54,7 +54,6 @@ type response struct {
 type scope struct {
 	parent *scope
 	bind   map[types.Object]bound
-	root   *walker
 	depth  int
 }
 
@@ -67,7 +66,6 @@ const maxDepth = 12
 
 type walker struct {
 	*source
-	types    *typeSchemas
 	route    *route
 	req, wri types.Object
 	active   map[ast.Node]bool
@@ -76,8 +74,7 @@ type walker struct {
 
 // routes returns every s.handle registration in source order.
 func (s *source) routes() ([]*route, error) {
-	ts := newTypeSchemas(s)
-	s.typeSchemas = ts
+	s.typeSchemas = newTypeSchemas(s)
 	var out []*route
 	var firstErr error
 	for _, f := range s.files {
@@ -90,8 +87,8 @@ func (s *source) routes() ([]*route, error) {
 				return true
 			}
 			permSel, _ := call.Args[2].(*ast.SelectorExpr)
-			w := &walker{source: s, types: ts}
-			patterns := w.strings(call.Args[1], &scope{root: w}, 0)
+			w := &walker{source: s}
+			patterns := w.strings(call.Args[1], &scope{}, 0)
 			if len(patterns) == 0 || permSel == nil {
 				firstErr = fmt.Errorf("%s: cannot evaluate this route registration", s.fset.Position(call.Pos()))
 				return false
@@ -99,7 +96,10 @@ func (s *source) routes() ([]*route, error) {
 			for _, p := range patterns {
 				method, path, _ := strings.Cut(p, " ")
 				r := &route{Method: method, Path: path, Perm: permSel.Sel.Name, responses: map[int]*response{}}
-				s.analyze(r, call.Args[3])
+				if err := s.analyze(r, call.Args[3]); err != nil {
+					firstErr = fmt.Errorf("%s: %s: %w", s.fset.Position(call.Pos()), p, err)
+					return false
+				}
 				out = append(out, r)
 			}
 			return true
@@ -108,7 +108,7 @@ func (s *source) routes() ([]*route, error) {
 	return out, firstErr
 }
 
-func (s *source) analyze(r *route, handler ast.Expr) {
+func (s *source) analyze(r *route, handler ast.Expr) error {
 	var ftype *ast.FuncType
 	var body *ast.BlockStmt
 	switch h := ast.Unparen(handler).(type) {
@@ -121,9 +121,9 @@ func (s *source) analyze(r *route, handler ast.Expr) {
 		}
 	}
 	if body == nil {
-		return
+		return errors.New("cannot read this handler; register a function literal or a method of the server package")
 	}
-	w := &walker{source: s, types: s.typeSchemas, route: r, active: map[ast.Node]bool{}, tracing: map[types.Object]bool{}}
+	w := &walker{source: s, route: r, active: map[ast.Node]bool{}, tracing: map[types.Object]bool{}}
 	var params []types.Object
 	for _, f := range ftype.Params.List {
 		for _, name := range f.Names {
@@ -134,7 +134,8 @@ func (s *source) analyze(r *route, handler ast.Expr) {
 		}
 	}
 	w.wri, w.req = params[0], params[1]
-	w.walk(body, &scope{root: w})
+	w.walk(body, &scope{})
+	return nil
 }
 
 // --- value tracing ---------------------------------------------------------
@@ -423,7 +424,7 @@ func (w *walker) closure(fun ast.Expr, sc *scope) *ast.FuncLit {
 }
 
 func (w *walker) enter(call *ast.CallExpr, ftype *ast.FuncType, sc *scope) *scope {
-	in := &scope{root: sc.root, depth: sc.depth + 1, bind: map[types.Object]bound{}}
+	in := &scope{depth: sc.depth + 1, bind: map[types.Object]bound{}}
 	if w.callee(call) == nil {
 		in.parent = sc // a closure sees its enclosing function's bindings
 	}
@@ -877,13 +878,6 @@ func (s *source) usesOf(obj types.Object) []*ast.Ident {
 		}
 	}
 	return s.uses[obj]
-}
-
-func statusText(code int) string {
-	if t := http.StatusText(code); t != "" {
-		return t
-	}
-	return fmt.Sprintf("Status %d", code)
 }
 
 // fieldUse reports the constant strings the server compares a request field
