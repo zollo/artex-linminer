@@ -464,14 +464,34 @@ const (
 	defaultConcurrencyLimit = 5
 )
 
+// taskConcurrencyFallback is the running-task cap of a deployment
+// (ARTEX_TASK_CONCURRENCY, a positive integer), used until an operator saves the
+// setting. 0 = none.
+func taskConcurrencyFallback() int {
+	n, err := strconv.Atoi(strings.TrimSpace(os.Getenv("ARTEX_TASK_CONCURRENCY")))
+	if err != nil || n < 1 {
+		return 0
+	}
+	return n
+}
+
 // ConcurrencyLimit returns whether the simultaneous-running-task cap is enabled and
-// its limit (default 5 when enabled but unset). limit is always >=1 when enabled.
+// its limit. The stored setting wins; absent, ARTEX_TASK_CONCURRENCY enables the cap.
+// A cap that is on without a stored limit uses that value too, else 5. limit is
+// always >=1 when enabled.
 func (m *Manager) ConcurrencyLimit() (enabled bool, limit int) {
-	on, _, _ := m.pg.GetSetting(settingConcurrencyOn)
+	fallback := taskConcurrencyFallback()
+	on, stored, err := m.pg.GetSetting(settingConcurrencyOn)
+	if err != nil || !stored {
+		return fallback > 0, fallback
+	}
 	if strings.TrimSpace(on) != "true" {
 		return false, 0
 	}
 	limit = defaultConcurrencyLimit
+	if fallback > 0 {
+		limit = fallback
+	}
 	if v, ok, _ := m.pg.GetSetting(settingConcurrencyLimit); ok {
 		if n, err := strconv.Atoi(strings.TrimSpace(v)); err == nil && n >= 1 {
 			limit = n

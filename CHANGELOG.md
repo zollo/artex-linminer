@@ -6,6 +6,14 @@ A version heading may carry a short release-title summary after an em-dash — `
 
 ## [Unreleased]
 
+### Added
+
+- **Task limit in the Helm chart.** `sandbox.maxTasks` caps the tasks that run at once and creates a matching ResourceQuota on the namespace's pods, with room for concurrent retests; more tasks wait in the queue. It is off (`0`) by default. Outside the chart, `ARTEX_TASK_CONCURRENCY` sets the same default limit. A limit saved in the UI still wins.
+
+### Fixed
+
+- **A full Kubernetes quota no longer fails a command at once.** When a ResourceQuota had no room for a task's pods, the command failed with a generic HTTP 403 error. The runner now waits for room for up to `sandbox.podReadyTimeout` (2 minutes by default), then says that the quota is full.
+
 ## [0.13.13.6] - 2026-12-24 — Storage efficiency: llm_records dedup, compression & workspace scratch compaction; deception-results UI
 
 ### Added

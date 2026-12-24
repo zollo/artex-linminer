@@ -1064,6 +1064,34 @@ func (b *KubernetesBackend) ensureTask(ctx context.Context, taskID string, scope
 	return kt, nil
 }
 
+// createPod creates a task pod. While a ResourceQuota of the namespace is full it
+// waits up to PodReadyTimeout for room: the pods of a task that just finished may
+// not be gone yet.
+func (b *KubernetesBackend) createPod(ctx context.Context, obj map[string]any, created *kubePod) error {
+	wctx, cancel := context.WithTimeout(ctx, b.cfg.PodReadyTimeout)
+	defer cancel()
+	logged := false
+	for {
+		err := b.create(ctx, "pods", obj, created)
+		var ae *kubeAPIError
+		if !errors.As(err, &ae) || !ae.Quota {
+			return err
+		}
+		if !logged {
+			logged = true
+			log.Printf("[runner] the namespace quota has no room for pod %s: waiting up to %s", obj["metadata"].(map[string]any)["name"], b.cfg.PodReadyTimeout)
+		}
+		select {
+		case <-wctx.Done():
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			return fmt.Errorf("the namespace quota is full: no room for this task's pods after %s; other tasks must finish, or the quota must be raised", b.cfg.PodReadyTimeout)
+		case <-time.After(time.Second):
+		}
+	}
+}
+
 func (b *KubernetesBackend) setupTask(ctx context.Context, kt *kubeTask, sh string, keepProxy, keepWorker bool, scopeDomains, scopeCIDRs []string, denyRules []DenyRule) error {
 	b.prepareDirs(kt.taskID)
 	name := func(prefix string) string { return prefix + kt.hash }
@@ -1124,14 +1152,14 @@ func (b *KubernetesBackend) setupTask(ctx context.Context, kt *kubeTask, sh stri
 		if err != nil {
 			return err
 		}
-		if err := b.create(ctx, "pods", obj, &created); err != nil {
+		if err := b.createPod(ctx, obj, &created); err != nil {
 			return fmt.Errorf("create proxy pod: %w", err)
 		}
 		kt.proxyPod, kt.proxyUID = n, created.Metadata.UID
 	}
 	if !keepWorker {
 		n := kubePodName("artex-w-", kt.hash, kt.workerPod)
-		if err := b.create(ctx, "pods", b.workerPodObj(n, kt), &created); err != nil {
+		if err := b.createPod(ctx, b.workerPodObj(n, kt), &created); err != nil {
 			return fmt.Errorf("create worker pod: %w", err)
 		}
 		kt.workerPod, kt.workerUID = n, created.Metadata.UID

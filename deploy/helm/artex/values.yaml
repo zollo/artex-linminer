@@ -9,7 +9,7 @@
 # away from the other pods. Installing needs the right to create cluster-scoped
 # ValidatingAdmissionPolicies and their bindings (and to get RuntimeClasses
 # when sandbox.runtimeClassName is set); the runner gets no cluster-wide rights.
-# Task pods are not capped yet: set a ResourceQuota on the namespace if needed.
+# Task pods are not capped by default: set sandbox.maxTasks.
 # Limits against a compromised runner: it can use a new task pod before the
 # CNI enforces its policies, which the honest runner waits for (k3s's built-in
 # policy controller takes seconds; see waitNetworkReady in sandbox/kube.go).
@@ -104,7 +104,16 @@ sandbox:
   # Name of the cluster's globalDefault PriorityClass, if it has one: the
   # Priority admission plugin adds it to task pods.
   globalDefaultPriorityClass: ""
-  # How long the runner waits for a task's pods and network policies.
+  # Most tasks that run at once; more wait in a queue. 0: no limit. It sets the
+  # panel's default (ARTEX_TASK_CONCURRENCY) and a ResourceQuota on the number of
+  # pods in the namespace: the chart's own, plus two per task and per concurrent
+  # retest (panel.env.ARTEX_RETEST_CONCURRENCY, 3 by default). A limit saved in
+  # the UI wins over the panel's default but does not change the quota: raise
+  # maxTasks instead. Each task pod pair may use sandbox.worker's limits plus
+  # 500m CPU and 256Mi for the proxy.
+  maxTasks: 0
+  # How long the runner waits for a task's pods and network policies, and for
+  # room in a full quota.
   podReadyTimeout: 2m
   # At least the worker's requests (100m, 128Mi); the chart checks the CPU
   # floor only. CPU in whole millicores (500m) or cores with at most three

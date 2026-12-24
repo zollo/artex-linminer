@@ -148,6 +148,10 @@ spec:
                 secretKeyRef:
                   name: {{ $secret }}
                   key: ARTEX_RUNNER_TOKEN
+            {{- with int .Values.sandbox.maxTasks }}
+            - name: ARTEX_TASK_CONCURRENCY
+              value: {{ . | quote }}
+            {{- end }}
             {{- range $k, $v := .Values.panel.env }}
             - name: {{ $k }}
               value: {{ $v | quote }}
