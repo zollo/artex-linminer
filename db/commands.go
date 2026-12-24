@@ -331,21 +331,55 @@ func (d *DB) VacuumFullLLMRecords(ctx context.Context) error {
 func (d *DB) GetLLMRecord(id int64) (*LLMRecord, error) {
 	var r LLMRecord
 	var reqBody, respBody, rawReq, rawResp sql.NullString
+	var reqBlk, respBlk, rawReqBlk, rawRespBlk bool
+	// A payload is either inline (text column) or block-stored (the *_blocks array is set
+	// and the text column is NULL once deduped). We fetch the inline text and a flag for
+	// whether each block array is present, then resolve in Go: inline wins; else the blocks
+	// are reassembled codec-aware (reassembleRecordColumn handles raw AND zstd blocks, which
+	// SQL cannot decode); else the payload is genuinely empty. For an all-raw block store
+	// this is byte-identical to the old COALESCE(text, llm_reassemble(blocks)) path.
 	err := d.QueryRow(`SELECT id, ts, COALESCE(model,''), COALESCE(profile_name,''), COALESCE(session_id,''), COALESCE(task_id,''), COALESCE(worker,''),
 		COALESCE(latency_ms,0), COALESCE(input_tokens,0), COALESCE(output_tokens,0), COALESCE(cache_read,0), COALESCE(cache_write,0),
-		COALESCE(status,''), COALESCE(error,''), request_body, response_body, raw_request, raw_response
+		COALESCE(status,''), COALESCE(error,''),
+		request_body, response_body, raw_request, raw_response,
+		request_body_blocks  IS NOT NULL,
+		response_body_blocks IS NOT NULL,
+		raw_request_blocks   IS NOT NULL,
+		raw_response_blocks  IS NOT NULL
 		FROM llm_records WHERE id=$1`, id).
 		Scan(&r.ID, &r.Ts, &r.Model, &r.ProfileName, &r.SessionID, &r.TaskID, &r.Worker, &r.LatencyMs,
 			&r.InputTokens, &r.OutputTokens, &r.CacheRead, &r.CacheWrite, &r.Status, &r.Error,
-			&reqBody, &respBody, &rawReq, &rawResp)
+			&reqBody, &respBody, &rawReq, &rawResp,
+			&reqBlk, &respBlk, &rawReqBlk, &rawRespBlk)
 	if err != nil {
 		return nil, err
 	}
-	r.RequestBody = reqBody.String
-	r.ResponseBody = respBody.String
-	r.RawRequest = rawReq.String
-	r.RawResponse = rawResp.String
+	if r.RequestBody, err = d.resolveLLMPayload(id, reqBody, reqBlk, "request_body_blocks"); err != nil {
+		return nil, err
+	}
+	if r.ResponseBody, err = d.resolveLLMPayload(id, respBody, respBlk, "response_body_blocks"); err != nil {
+		return nil, err
+	}
+	if r.RawRequest, err = d.resolveLLMPayload(id, rawReq, rawReqBlk, "raw_request_blocks"); err != nil {
+		return nil, err
+	}
+	if r.RawResponse, err = d.resolveLLMPayload(id, rawResp, rawRespBlk, "raw_response_blocks"); err != nil {
+		return nil, err
+	}
 	return &r, nil
+}
+
+// resolveLLMPayload returns one payload's text: the inline column when present, else the
+// codec-aware reassembly of its block array when that is set, else "". It is the shared
+// inline-or-blocks resolution used by GetLLMRecord and the codec-aware archive path.
+func (d *DB) resolveLLMPayload(id int64, inline sql.NullString, hasBlocks bool, blockCol string) (string, error) {
+	if inline.Valid {
+		return inline.String, nil
+	}
+	if !hasBlocks {
+		return "", nil
+	}
+	return reassembleRecordColumn(d, id, blockCol)
 }
 
 func nullIfEmpty(s string) any {

@@ -1,0 +1,34 @@
+-- App-side zstd codec for the content-addressed block store (Phase C of the
+-- storage-efficiency design, docs/storage-efficiency-design.md). Default-OFF.
+--
+-- WHY. Phase D stored each distinct payload chunk ONCE, raw, and leaned on TOAST
+-- LZ4 (migration 0048) for compression so a payload reassembles in pure SQL. LZ4
+-- gets ~2-3x on prompt/JSON text; zstd gets ~4x on the same bytes. On the deduped
+-- block store — now the bulk of llm_records — that is a further ~1.4-1.6x with no
+-- loss. zstd is not a Postgres TOAST codec, so it must be applied in the app.
+--
+-- WHAT THIS ADDS. One column recording HOW a block's bytes are physically stored:
+--   codec = 0  ->  bytes are the raw chunk (LZ4-TOAST compressed by Postgres) — the
+--                  existing Phase-D form; reassembles in SQL via llm_reassemble().
+--   codec = 1  ->  bytes are the zstd-compressed chunk; the application decodes them.
+--
+-- SAFETY — every Phase-D invariant is preserved:
+--  * CONTENT-ADDRESSING IS UNCHANGED. hash stays sha256 of the RAW chunk, never of
+--    the compressed bytes. A chunk is the same block whatever its codec, so dedup
+--    and the mark-and-sweep GC (which match on hash references) are untouched.
+--  * codec DEFAULTS TO 0, so every existing block and every block written while this
+--    feature is off is raw, and the pure-SQL llm_reassemble() path keeps working
+--    byte-for-byte. The recorder and the Phase-D dedup write path are NOT changed:
+--    new blocks are still born raw. Only an opt-in background pass
+--    (CompressLLMBlocksBatch, gated by llm_block_zstd_enabled) ever writes codec = 1,
+--    and only when the zstd form is actually smaller — it never inflates a block.
+--  * The reader resolves blocks in the application (codec-aware), producing the exact
+--    same text for codec = 0 as the SQL path did. The archive keeps its unchanged
+--    pure-SQL path unless a task actually references a zstd block, so when the feature
+--    is off the archive is literally the previous code at runtime.
+--
+-- Idempotent (IF NOT EXISTS), per the repo convention. Metadata-only: adding a
+-- NOT NULL column with a constant default is a catalog change in PG11+, no rewrite.
+
+ALTER TABLE llm_blocks
+	ADD COLUMN IF NOT EXISTS codec SMALLINT NOT NULL DEFAULT 0;

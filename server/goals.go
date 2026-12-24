@@ -159,6 +159,20 @@ func (s *Server) admitTaskWhen(t *Task, mode string, requirePaused, blockTimeout
 		mode = s.resumeAdmissionMode(t)
 	}
 	wasTerminal := isTerminalStatus(lifecycle.Status)
+	// Reviving a terminal task: if its workspace was compacted to cold storage (Phase B),
+	// reassemble it before the engine runs so workers see their prior files. beginTaskOperation
+	// above has already raised this task's inflight count, so the compaction sweeper (which
+	// refuses a task with inflight activity) cannot now pull the workspace out from under us.
+	// A no-op unless the task is actually compacted; the unpack is rare (a long-idle task being
+	// revived) and runs before any admission write.
+	if wasTerminal && s.m.pg != nil {
+		if idInt, perr := strconv.ParseInt(t.ID, 10, 64); perr == nil {
+			if err := s.rehydrateTaskScratch(idInt); err != nil {
+				log.Printf("[scratch] task %s: rehydrate on revive: %v", t.ID, err)
+				// Non-fatal: the engine recreates an empty workspace if restore failed.
+			}
+		}
+	}
 	if !wasTerminal && s.engine.isSettling(t.ID) {
 		return false, fmt.Errorf("task %s is settling and cannot be admitted", t.ID)
 	}

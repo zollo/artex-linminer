@@ -114,3 +114,85 @@ func TestSkillUsageLedger(t *testing.T) {
 		t.Errorf("task 991 calls: want 2, got %d", taskCalls)
 	}
 }
+
+// TestSkillsForFindingNode checks per-finding attribution: a finding's skills
+// are exactly the resolved skills its producing intent (intent --yields-->
+// finding) loaded — not another intent's, not misses.
+func TestSkillsForFindingNode(t *testing.T) {
+	d, err := Open(testDSN(t))
+	if err != nil {
+		SkipPGUnavailable(t, err)
+	}
+	defer d.Close()
+
+	expID, err := d.CreateExploration("test", "per-finding skill attribution")
+	if err != nil {
+		t.Fatalf("create exploration: %v", err)
+	}
+	es := d.Exploration(expID)
+	intent, err := es.AddNode("intent", map[string]any{"summary": "exploit the login"}, 0, "done", "worker", nil)
+	if err != nil {
+		t.Fatalf("add intent: %v", err)
+	}
+	otherIntent, err := es.AddNode("intent", map[string]any{"summary": "elsewhere"}, 0, "done", "worker", nil)
+	if err != nil {
+		t.Fatalf("add other intent: %v", err)
+	}
+	finding, err := es.AddNode("finding", map[string]any{"vulnclass": "sqli"}, 0, "confirmed", "worker", nil)
+	if err != nil {
+		t.Fatalf("add finding: %v", err)
+	}
+	if err := es.Link(intent, RelYields, finding); err != nil {
+		t.Fatalf("link intent->finding: %v", err)
+	}
+
+	const (
+		skillHit   = "zz-test-pf-sqli"
+		skillOther = "zz-test-pf-xss"
+		skillMiss  = "zz-test-pf-missing"
+	)
+	delSkills := func() {
+		_, _ = d.Exec(`DELETE FROM skill_usage WHERE skill IN ($1,$2,$3)`, skillHit, skillOther, skillMiss)
+	}
+	delSkills() // clear any rows a prior crashed run left; the exploration id is fresh so needs no pre-clean
+	t.Cleanup(func() {
+		delSkills()
+		_, _ = d.Exec(`DELETE FROM explorations WHERE id=$1`, expID) // cascades to nodes/edges
+	})
+
+	rows := []*SkillUsage{
+		{Skill: skillHit, AgentKey: "worker", TaskID: 1, ExplorationID: expID, IntentID: intent, Found: true},
+		{Skill: skillHit, AgentKey: "worker", TaskID: 1, ExplorationID: expID, IntentID: intent, Found: true},        // two calls
+		{Skill: skillOther, AgentKey: "worker", TaskID: 1, ExplorationID: expID, IntentID: otherIntent, Found: true}, // different intent -> excluded
+		{Skill: skillMiss, AgentKey: "worker", TaskID: 1, ExplorationID: expID, IntentID: intent, Found: false},      // miss -> excluded
+	}
+	for _, r := range rows {
+		if err := d.InsertSkillUsage(r); err != nil {
+			t.Fatalf("insert %s: %v", r.Skill, err)
+		}
+	}
+
+	got, err := d.SkillsForFindingNode(finding)
+	if err != nil {
+		t.Fatalf("SkillsForFindingNode: %v", err)
+	}
+	if len(got) != 1 {
+		t.Fatalf("want exactly the producing intent's one resolved skill, got %+v", got)
+	}
+	if got[0].Skill != skillHit || got[0].Calls != 2 {
+		t.Errorf("want %s with 2 calls, got %+v", skillHit, got[0])
+	}
+
+	// A finding with no producing intent (no yields edge) attributes nothing.
+	orphan, err := es.AddNode("finding", map[string]any{"vulnclass": "xss"}, 0, "confirmed", "worker", nil)
+	if err != nil {
+		t.Fatalf("add orphan finding: %v", err)
+	}
+	empty, err := d.SkillsForFindingNode(orphan)
+	if err != nil {
+		t.Fatalf("SkillsForFindingNode(orphan): %v", err)
+	}
+	if len(empty) != 0 {
+		t.Errorf("finding with no yields edge must attribute no skills, got %+v", empty)
+	}
+}

@@ -385,6 +385,12 @@ const (
 	// the llm_record capture switch — it only trims already-stored rows, it does not
 	// stop new ones being written. Read live by the prune sweeper each pass.
 	settingLLMRecordRetentionDays = "llm_record_retention_days"
+	// Task workspace scratch-compaction window in days. 0 (the default) disables it; a
+	// positive N makes the background sweeper package the on-disk working directory of a
+	// terminal task idle more than N days to a cold zstd tarball and remove the live
+	// directory, keeping the task live in the DB and restorable (reassembled on resume).
+	// Independent of auto-archive. Read live by the compaction sweeper each pass.
+	settingTaskScratchCompactionDays = "task_scratch_compaction_days"
 	// Target noise profile (off|quiet|balanced|aggressive). When stored it wins over
 	// ARTEX_NOISE_PROFILE, which stays the fallback; applied at startup and on PUT.
 	settingNoiseProfile = "noise_profile"
@@ -422,6 +428,30 @@ const (
 	// it calls an LLM over the findings corpus, so an operator opts in explicitly. Read per
 	// cluster request. See server/finding_clusterer.go.
 	settingRootCauseClustering = "root_cause_clustering_enabled"
+	// settingDeceptionDetection gates the deception-suspected flag (the on-demand pass that
+	// scores each host's verified findings for decoy/honeypot signals — mutually-exclusive
+	// backend confirmation and implausible breadth). Default OFF: it is a triage signal an
+	// operator opts into, and it only annotates for review, never suppresses. Read per
+	// suspects request. See db/deception_detector.go.
+	settingDeceptionDetection = "deception_detection_enabled"
+	// settingQuarantineExtractor gates the dual-LLM quarantine extractor (Tier 3 of the
+	// untrusted-data firewall). Default OFF: it calls a tool-less model over untrusted target
+	// blobs, and while off nothing invokes it. API-first — only the eval endpoint reads it for
+	// now; a later change wires it into the live scope-proposal path behind the same flag. See
+	// server/quarantine_extractor.go.
+	settingQuarantineExtractor = "quarantine_extractor_enabled"
+	// settingLLMBlockDedup gates the background llm_records block-dedup pass (Phases D+E of
+	// the storage-efficiency design). Default OFF: while off nothing converts rows and the
+	// recorder/reader are unchanged. When on, a background sweeper converts aged inline
+	// payloads into content-addressed blocks and GCs orphaned blocks — off the write path,
+	// so it can be paused by simply toggling this. See server/llm_block_dedup.go.
+	settingLLMBlockDedup = "llm_block_dedup_enabled"
+	// settingLLMBlockZstd gates the background block-zstd compaction pass (Phase C of the
+	// storage-efficiency design). Default OFF: blocks stay raw and nothing is compressed.
+	// When on, a background sweeper zstd-compacts aged raw blocks in place (only when it
+	// shrinks them), off the write path, and the reader decodes transparently — so it can
+	// be paused by toggling this. See server/llm_block_zstd.go.
+	settingLLMBlockZstd = "llm_block_zstd_enabled"
 	// defaultWebSearchBackend is used when web search is on but no backend was picked.
 	defaultWebSearchBackend = "ddgs"
 	// deepSeekWebSearchBackend borrows the active LLM profile instead of its own
@@ -555,6 +585,28 @@ func (m *Manager) SetLLMRecordRetentionDays(n int) error {
 		return fmt.Errorf("llm_record_retention_days must be >= 0")
 	}
 	return m.pg.SetSetting(settingLLMRecordRetentionDays, strconv.Itoa(n))
+}
+
+// TaskScratchCompactionDays returns the workspace-compaction window in days. 0 (the
+// default) disables it. Read live by the compaction sweeper each pass, so a change applies
+// on the next sweep with no restart.
+func (m *Manager) TaskScratchCompactionDays() int {
+	if v, ok, err := m.pg.GetSetting(settingTaskScratchCompactionDays); err == nil && ok {
+		if n, perr := strconv.Atoi(strings.TrimSpace(v)); perr == nil && n >= 0 {
+			return n
+		}
+	}
+	return 0
+}
+
+// SetTaskScratchCompactionDays persists the workspace-compaction window (days). 0 disables
+// it; negative values are rejected. Compaction is lossless and reversible (the workspace is
+// reassembled on resume), and never touches active, pinned, or already-archived tasks.
+func (m *Manager) SetTaskScratchCompactionDays(n int) error {
+	if n < 0 {
+		return fmt.Errorf("task_scratch_compaction_days must be >= 0")
+	}
+	return m.pg.SetSetting(settingTaskScratchCompactionDays, strconv.Itoa(n))
 }
 
 // SetWorkers persists the concurrent work-agent count. Values <=0 are rejected.
@@ -907,6 +959,58 @@ func (m *Manager) RootCauseClusteringEnabled() bool {
 // SetRootCauseClustering persists the root-cause-clustering toggle.
 func (m *Manager) SetRootCauseClustering(on bool) error {
 	return m.pg.SetBool(settingRootCauseClustering, on)
+}
+
+// DeceptionDetectionEnabled reports whether the deception-suspected flag is on. Defaults
+// to OFF — it is an explicit operator triage pass over the findings corpus, and it only
+// annotates affected hosts for review, never suppresses a finding.
+func (m *Manager) DeceptionDetectionEnabled() bool {
+	return m.pg.GetBool(settingDeceptionDetection, false)
+}
+
+// SetDeceptionDetection persists the deception-detection toggle.
+func (m *Manager) SetDeceptionDetection(on bool) error {
+	return m.pg.SetBool(settingDeceptionDetection, on)
+}
+
+// QuarantineExtractorEnabled reports whether the dual-LLM quarantine extractor is on.
+// Defaults to OFF — it is a model-backed pass an operator opts into, and while off nothing
+// invokes it (the live worker path is unchanged).
+func (m *Manager) QuarantineExtractorEnabled() bool {
+	return m.pg.GetBool(settingQuarantineExtractor, false)
+}
+
+// SetQuarantineExtractor persists the quarantine-extractor toggle.
+func (m *Manager) SetQuarantineExtractor(on bool) error {
+	return m.pg.SetBool(settingQuarantineExtractor, on)
+}
+
+// LLMBlockDedupEnabled reports whether the background llm_records block-dedup pass is on.
+// Defaults to OFF — it rewrites stored payloads into content-addressed blocks to reclaim
+// disk, and while off the sweeper does nothing (the recorder and reader are unaffected).
+func (m *Manager) LLMBlockDedupEnabled() bool {
+	return m.pg.GetBool(settingLLMBlockDedup, false)
+}
+
+// SetLLMBlockDedup persists the block-dedup toggle. The sweeper reads it live each pass,
+// so toggling takes effect on the next tick without a rebuild.
+func (m *Manager) SetLLMBlockDedup(on bool) error {
+	return m.pg.SetBool(settingLLMBlockDedup, on)
+}
+
+// LLMBlockZstdEnabled reports whether the background block-zstd compaction pass is on
+// (Phase C of the storage-efficiency design). Defaults to OFF: while off, blocks stay in
+// their raw Phase-D form and nothing is compressed. When on, an opt-in sweeper zstd-compacts
+// aged raw blocks in place (never inflating one); it is off the write path and the reader
+// decodes transparently, so toggling it changes only how blocks are stored, not behavior.
+func (m *Manager) LLMBlockZstdEnabled() bool {
+	return m.pg.GetBool(settingLLMBlockZstd, false)
+}
+
+// SetLLMBlockZstd persists the block-zstd toggle. The compaction sweeper reads it live each
+// pass, so toggling takes effect on the next tick without a rebuild.
+func (m *Manager) SetLLMBlockZstd(on bool) error {
+	return m.pg.SetBool(settingLLMBlockZstd, on)
 }
 
 // LLMPoolEnabled reports whether LLM failover ("round-robin") is on (off by default;

@@ -276,7 +276,7 @@ func renderTriggers(evs []TriggerEvent, env dataEnvelope, look triggerLookup) st
 			}
 		case "hint":
 			label, text := "", strings.Join(ev.Hints, "; ")
-			if ev.HintOrigin == operatorHintOrigin {
+			if db.ClassifyHintOrigin(ev.HintOrigin) == db.ProvenanceOperator {
 				label = "[operator] "
 			} else {
 				text = "\n" + env.wrap("hints", text) + "\n"

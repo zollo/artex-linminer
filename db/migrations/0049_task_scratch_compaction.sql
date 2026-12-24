@@ -1,0 +1,13 @@
+-- Phase B of the storage-efficiency design (docs/storage-efficiency-design.md):
+-- losslessly compress a terminal task's on-disk working directory to cold storage
+-- while keeping the task fully live in the DB, reversible on resume.
+--
+-- scratch_compacted_at is the authoritative marker for that state: non-NULL means
+-- the task's tasks/<id>/ (+ spill) workspace has been packaged to a cold
+-- <dataDir>/scratch-cold/task-<id>.tar.zst and removed from the live volume; NULL
+-- means the workspace is live on disk (or the task never had one). The marker is
+-- set only after a verified tarball exists, and cleared only while reassembling the
+-- workspace, so at every point at least one complete copy (tarball or live dir)
+-- exists. Nothing reads or writes it until the feature is enabled
+-- (task_scratch_compaction_days > 0), which is off by default.
+ALTER TABLE tasks ADD COLUMN IF NOT EXISTS scratch_compacted_at TIMESTAMPTZ;

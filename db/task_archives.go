@@ -547,6 +547,120 @@ func streamArchiveRows(q interface {
 	return writeArchiveRows(rows, writer)
 }
 
+// streamArchiveLLMRecordsCodecAware writes the task's llm_records to the ndjson archive just
+// as streamArchiveRows does, but resolves each payload codec-aware — inline text, else raw OR
+// zstd blocks reassembled in Go — instead of via the SQL-only llm_reassemble, which cannot
+// decode a zstd block. It is used only when the task references a zstd block. The output is
+// the same JSON shape: each record's payloads are reconstructed in Go and handed back to
+// Postgres row_to_json, so timestamp, numeric, and null encoding match the pure-SQL path
+// exactly (a payload absent from both inline text and blocks is encoded as JSON null, as
+// COALESCE(request_body, llm_reassemble(NULL)) was).
+func streamArchiveLLMRecordsCodecAware(tx *sql.Tx, writer io.Writer, taskStr string) (int64, error) {
+	idRows, err := tx.Query(`SELECT id FROM llm_records WHERE COALESCE(task_id,'')=$1 ORDER BY id`, taskStr)
+	if err != nil {
+		return 0, err
+	}
+	var ids []int64
+	for idRows.Next() {
+		var id int64
+		if err := idRows.Scan(&id); err != nil {
+			idRows.Close()
+			return 0, err
+		}
+		ids = append(ids, id)
+	}
+	if err := idRows.Err(); err != nil {
+		idRows.Close()
+		return 0, err
+	}
+	idRows.Close()
+
+	var count int64
+	for _, id := range ids {
+		raw, err := archiveLLMRecordJSON(tx, id)
+		if err != nil {
+			return 0, err
+		}
+		if written, err := writer.Write(raw); err != nil {
+			return 0, err
+		} else if written != len(raw) {
+			return 0, io.ErrShortWrite
+		}
+		if written, err := io.WriteString(writer, "\n"); err != nil {
+			return 0, err
+		} else if written != 1 {
+			return 0, io.ErrShortWrite
+		}
+		count++
+	}
+	return count, nil
+}
+
+// archiveLLMRecordJSON returns one llm_record's archive JSON line with its four payloads
+// resolved codec-aware. The JSON is built by Postgres row_to_json over the scalar columns
+// plus the resolved payloads passed back as parameters, so its shape is byte-for-byte what
+// the pure-SQL archive query produces for the same row.
+func archiveLLMRecordJSON(tx *sql.Tx, id int64) ([]byte, error) {
+	var reqBody, respBody, rawReq, rawResp sql.NullString
+	var reqBlk, respBlk, rawReqBlk, rawRespBlk bool
+	if err := tx.QueryRow(`SELECT request_body, response_body, raw_request, raw_response,
+		request_body_blocks  IS NOT NULL,
+		response_body_blocks IS NOT NULL,
+		raw_request_blocks   IS NOT NULL,
+		raw_response_blocks  IS NOT NULL
+		FROM llm_records WHERE id=$1`, id).
+		Scan(&reqBody, &respBody, &rawReq, &rawResp, &reqBlk, &respBlk, &rawReqBlk, &rawRespBlk); err != nil {
+		return nil, err
+	}
+	req, err := resolveArchivePayload(tx, id, reqBody, reqBlk, "request_body_blocks")
+	if err != nil {
+		return nil, err
+	}
+	resp, err := resolveArchivePayload(tx, id, respBody, respBlk, "response_body_blocks")
+	if err != nil {
+		return nil, err
+	}
+	rreq, err := resolveArchivePayload(tx, id, rawReq, rawReqBlk, "raw_request_blocks")
+	if err != nil {
+		return nil, err
+	}
+	rresp, err := resolveArchivePayload(tx, id, rawResp, rawRespBlk, "raw_response_blocks")
+	if err != nil {
+		return nil, err
+	}
+	var raw []byte
+	err = tx.QueryRow(`SELECT row_to_json(x)::text FROM (
+		SELECT id, ts, model, profile_name, session_id, task_id, worker,
+		       latency_ms, input_tokens, output_tokens, cache_read, cache_write,
+		       status, error,
+		       $2::text AS request_body, $3::text AS response_body,
+		       $4::text AS raw_request, $5::text AS raw_response
+		  FROM llm_records WHERE id=$1) x`,
+		id, req, resp, rreq, rresp).Scan(&raw)
+	if err != nil {
+		return nil, err
+	}
+	return raw, nil
+}
+
+// resolveArchivePayload resolves one payload for the archive: inline text when present, else
+// the codec-aware block reassembly when the block array is set, else SQL NULL (nil) — exactly
+// what COALESCE(text, llm_reassemble(blocks)) yielded, so JSON null is preserved for an empty
+// payload rather than becoming "".
+func resolveArchivePayload(tx *sql.Tx, id int64, inline sql.NullString, hasBlocks bool, blockCol string) (any, error) {
+	if inline.Valid {
+		return inline.String, nil
+	}
+	if !hasBlocks {
+		return nil, nil
+	}
+	s, err := reassembleRecordColumn(tx, id, blockCol)
+	if err != nil {
+		return nil, err
+	}
+	return s, nil
+}
+
 func rawRowCount(raw json.RawMessage) int64 {
 	var rows []json.RawMessage
 	if json.Unmarshal(raw, &rows) != nil {
@@ -619,7 +733,15 @@ func (d *DB) snapshotTaskArchive(taskID int64, llmRecords io.Writer) (*TaskArchi
 		{"findings", `SELECT * FROM findings WHERE task_id=$1 ORDER BY id`, []any{taskID}},
 		{"finding_traffic_bindings", `SELECT b.* FROM finding_traffic_bindings b JOIN findings f ON f.id=b.finding_id WHERE f.task_id=$1 ORDER BY b.finding_id,b.position,b.id`, []any{taskID}},
 		{"traffic_evidence_snapshots", `SELECT s.* FROM traffic_evidence_snapshots s WHERE EXISTS(SELECT 1 FROM finding_traffic_bindings b JOIN findings f ON f.id=b.finding_id WHERE b.snapshot_id=s.id AND f.task_id=$1) ORDER BY s.id`, []any{taskID}},
-		{"llm_records", `SELECT * FROM llm_records WHERE COALESCE(task_id,'')=$1 ORDER BY id`, []any{strconv.FormatInt(taskID, 10)}},
+		// Materialize payloads to text and omit the *_blocks columns, so a cold archive is
+		// self-contained in the original inline form — restore (json_populate_record) sees
+		// no block references, and the blocks stay in the live store for its other records.
+		{"llm_records", `SELECT id, ts, model, profile_name, session_id, task_id, worker, latency_ms, input_tokens, output_tokens, cache_read, cache_write, status, error,
+			COALESCE(request_body,  llm_reassemble(request_body_blocks))  AS request_body,
+			COALESCE(response_body, llm_reassemble(response_body_blocks)) AS response_body,
+			COALESCE(raw_request,   llm_reassemble(raw_request_blocks))   AS raw_request,
+			COALESCE(raw_response,  llm_reassemble(raw_response_blocks))  AS raw_response
+			FROM llm_records WHERE COALESCE(task_id,'')=$1 ORDER BY id`, []any{strconv.FormatInt(taskID, 10)}},
 		{"llm_usage", `SELECT * FROM llm_usage WHERE COALESCE(task_id,'')=$1 OR exploration_id=$2 ORDER BY id`, []any{strconv.FormatInt(taskID, 10), expID}},
 		{"skill_usage", `SELECT * FROM skill_usage WHERE task_id=$1 OR exploration_id=$2 ORDER BY id`, []any{taskID, expID}},
 		{"tool_usage", `SELECT * FROM tool_usage WHERE task_id=$1 OR exploration_id=$2 ORDER BY id`, []any{taskID, expID}},
@@ -632,7 +754,22 @@ func (d *DB) snapshotTaskArchive(taskID int64, llmRecords io.Writer) (*TaskArchi
 	streamedTables := map[string]string{}
 	for _, query := range queries {
 		if query.name == "llm_records" && llmRecords != nil {
-			count, err := streamArchiveRows(tx, llmRecords, query.query, query.args...)
+			// A cold archive materializes every payload to self-contained inline text. The
+			// usual path does that in pure SQL (llm_reassemble), but SQL cannot decode a zstd
+			// (codec 1) block, so if this task references any such block we fall back to the
+			// codec-aware Go path. When the zstd feature is off there are no codec-1 blocks,
+			// so this is false and the archive runs exactly as before.
+			taskStr := strconv.FormatInt(taskID, 10)
+			hasZstd, err := taskReferencesZstdBlocks(tx, taskStr)
+			if err != nil {
+				return nil, fmt.Errorf("snapshot %s: %w", query.name, err)
+			}
+			var count int64
+			if hasZstd {
+				count, err = streamArchiveLLMRecordsCodecAware(tx, llmRecords, taskStr)
+			} else {
+				count, err = streamArchiveRows(tx, llmRecords, query.query, query.args...)
+			}
 			if err != nil {
 				return nil, fmt.Errorf("snapshot %s: %w", query.name, err)
 			}

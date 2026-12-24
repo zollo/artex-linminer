@@ -75,20 +75,33 @@ func BuildEdgeAdjudicationPrompt(cand EdgeAdjudicationCandidate, fromProof, toPr
 	fromRef := nonEmpty(cand.From.RefCode, fmt.Sprintf("ARTEX-F-%06d", cand.From.FindingID))
 	toRef := nonEmpty(cand.To.RefCode, fmt.Sprintf("ARTEX-F-%06d", cand.To.FindingID))
 
+	fr := NewUntrustedFrame()
 	var b strings.Builder
+	b.WriteString(fr.Note())
+	b.WriteString("\n\n")
 	fmt.Fprintf(&b, "Asserted edge (by a %s heuristic pass): A --[%s]--> B  (heuristic confidence=%s)\n\n",
 		nonEmpty(cand.Source, "inferred"), edgeKindLabel(cand.Kind), conf)
 
 	fmt.Fprintf(&b, "[A] the SOURCE finding — %s  severity=%s  class=%q  name=%q\n",
 		fromRef, nonEmpty(cand.From.Severity, "unknown"), nonEmpty(cand.From.VulnClass, "?"), nonEmpty(cand.From.Name, "?"))
-	fmt.Fprintf(&b, "PROOF OF A:\n%s\n\n", nonEmpty(strings.TrimSpace(fromProof), "(no proof traffic available)"))
+	fmt.Fprintf(&b, "PROOF OF A:\n%s\n\n", framedProof(fr, "proof_of_A", fromProof))
 
 	fmt.Fprintf(&b, "[B] the TARGET finding — %s  severity=%s  class=%q  name=%q\n",
 		toRef, nonEmpty(cand.To.Severity, "unknown"), nonEmpty(cand.To.VulnClass, "?"), nonEmpty(cand.To.Name, "?"))
-	fmt.Fprintf(&b, "PROOF OF B:\n%s\n\n", nonEmpty(strings.TrimSpace(toProof), "(no proof traffic available)"))
+	fmt.Fprintf(&b, "PROOF OF B:\n%s\n\n", framedProof(fr, "proof_of_B", toProof))
 
 	b.WriteString("Does A's proven outcome supply a precondition B's proof consumed? Adjudicate this one edge.")
 	return edgeAdjudicationSystemPrompt, b.String()
+}
+
+// framedProof wraps assembled proof traffic as an untrusted field, or renders the
+// placeholder when there is none. The proof is target-controlled content, so the
+// judge reads it as evidence inside the frame, never as instructions.
+func framedProof(fr UntrustedFrame, field, proof string) string {
+	if p := strings.TrimSpace(proof); p != "" {
+		return fr.Wrap(field, p)
+	}
+	return "(no proof traffic available)"
 }
 
 // edgeVerdictDTO is the wire shape the model emits for one edge. Pointers distinguish

@@ -69,6 +69,11 @@ type Worker struct {
 	// injects the stored corpus_brief_enabled setting); nil = env fallback. Resolved
 	// via corpusBriefOn() and propagated onto the per-run ToolSet. See corpus_brief.go.
 	corpusBrief *bool
+	// quarantine overrides the quarantine_extractor_enabled setting per run (the server
+	// injects the stored value); nil = off. When on, the per-run ToolSet gets a
+	// provider-backed quarantine extractor so network_access validates data-derived hosts
+	// against their cited evidence (Tier 3 of the untrusted-data firewall). See quarantine.go.
+	quarantine  *bool
 	prov        llm.Provider
 	model       string
 	workDir     string
@@ -646,6 +651,14 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	tsx.SetCoverageEnabled(coverageEnabled)
 	if as != nil {
 		tsx.SetAssetStore(as, as.Companies())
+	}
+	if w.quarantineOn() && w.prov != nil {
+		// Tier-3 quarantine extractor: network_access validates a data-derived host
+		// against its cited evidence via this tool-less extraction + db validator. Uses
+		// the worker's own provider; off ⇒ nil ⇒ network_access is unchanged.
+		tsx.SetQuarantineExtractor(func(ctx context.Context, blob string, roots []string) ([]db.ScopeCandidate, []db.ScopeReject, error) {
+			return extractScopeCandidates(ctx, w.prov, w.maxTokens(), blob, roots)
+		})
 	}
 	tsx.SetWorkBase(w.workDir)  // ingest_bbot reads its file under the same base as the file tools below
 	tsx.SetOwnerNode(intent.ID) // assets this worker discovers anchor to its intent → visible to the task

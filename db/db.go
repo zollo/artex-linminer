@@ -431,6 +431,20 @@ ON CONFLICT DO NOTHING`, r.kind, r.pattern, r.note); err != nil {
 // that MCP is enabled/configured.
 var builtinSkillVisibility = map[string][]string{
 	"api-recon": {"pentest", "worker"},
+	// Black-box exploitation skills (Phase 1, docs/exploit-skills-design.md): the
+	// exploit step that turns a detection lead into a bound-proof finding. Default-on
+	// for the pentest and worker agents (opt-out per agent); real actions still pass
+	// the egress proxy, target gate, and intercept approvals.
+	"exploit-sqli": {"pentest", "worker"},
+	"exploit-xss":  {"pentest", "worker"},
+	// Phase 2 (docs/exploit-skills-design.md): same default-on posture.
+	"exploit-cmdi":          {"pentest", "worker"},
+	"exploit-ssti":          {"pentest", "worker"},
+	"exploit-traversal-lfi": {"pentest", "worker"},
+	// Phase 3 (docs/exploit-skills-design.md): same default-on posture.
+	"exploit-ssrf":             {"pentest", "worker"},
+	"exploit-deser":            {"pentest", "worker"},
+	"exploit-header-injection": {"pentest", "worker"},
 }
 
 // seedBuiltinSkillVisibility binds the shipped built-in skills to their default

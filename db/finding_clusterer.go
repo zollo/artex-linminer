@@ -52,7 +52,10 @@ Output ONLY a JSON array, no prose, each element exactly:
 // are ref-code pairs the server resolved from the confirmed effective edges among these
 // candidates.
 func BuildClusterPrompt(cands []ClusterCandidate, confirmedPairs [][2]string) (system, user string) {
+	fr := NewUntrustedFrame()
 	var b strings.Builder
+	b.WriteString(fr.Note())
+	b.WriteString("\n\n")
 	b.WriteString("Findings under review:\n\n")
 	for _, c := range cands {
 		ref := c.RefCode
@@ -66,10 +69,10 @@ func BuildClusterPrompt(cands []ClusterCandidate, confirmedPairs [][2]string) (s
 		}
 		b.WriteByte('\n')
 		if c.Summary != "" {
-			fmt.Fprintf(&b, "    root-cause/evidence: %s\n", c.Summary)
+			fmt.Fprintf(&b, "    root-cause/evidence: %s\n", fr.Wrap("summary", c.Summary))
 		}
 		if c.Evidence != "" {
-			fmt.Fprintf(&b, "    evidence: %s\n", c.Evidence)
+			fmt.Fprintf(&b, "    evidence: %s\n", fr.Wrap("evidence", c.Evidence))
 		}
 	}
 	if len(confirmedPairs) > 0 {

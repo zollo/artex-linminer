@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"maps"
 	"strings"
+
+	"github.com/Autumn-27/artex/db"
 )
 
 // Data envelope (#124, F3). Text derived from agent or target content (worker
@@ -100,13 +102,6 @@ func renderWorkerIntentAssets(assets any, env dataEnvelope) string {
 		env.wrap("intent_assets", string(js))
 }
 
-// operatorHintOrigin is the hint origin written by the operator: the main-agent
-// chat and the no-LLM steering fallback store "human" (see addOneHint).
-const operatorHintOrigin = "human"
-
-// agentCredentialSource marks credentials written by an agent via save_task_credential.
-const agentCredentialSource = "agent"
-
 // renderOverviewSections splits a graph_overview snapshot by origin for a user
 // message: the operator block (task, goal nodes, the operator's own hints)
 // outside the envelope, the counters and the structured intent fields as plain
@@ -127,7 +122,8 @@ func renderOverviewSections(data map[string]any, env dataEnvelope) string {
 			hs, _ := v.([]map[string]any)
 			own := make([]map[string]any, 0, len(hs))
 			for _, h := range hs {
-				if h["origin"] == operatorHintOrigin {
+				origin, _ := h["origin"].(string)
+				if db.ClassifyHintOrigin(origin) == db.ProvenanceOperator {
 					own = append(own, h)
 				} else {
 					agentHints = append(agentHints, h)
@@ -140,7 +136,8 @@ func renderOverviewSections(data map[string]any, env dataEnvelope) string {
 			cs, _ := v.([]map[string]any)
 			own := make([]map[string]any, 0, len(cs))
 			for _, c := range cs {
-				if c["source"] == agentCredentialSource {
+				source, _ := c["source"].(string)
+				if db.ClassifyCredentialSource(source) == db.ProvenanceAgentDerived {
 					agentCreds = append(agentCreds, c)
 				} else {
 					own = append(own, c)

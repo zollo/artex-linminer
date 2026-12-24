@@ -35,12 +35,17 @@ import {
 import { AttackPathInferenceCard } from "./attack-path-inference-card";
 import { ClusteringCard } from "./clustering-card";
 import { CorpusContextCard } from "./corpus-context-card";
+import { DeceptionDetectionCard } from "./deception-detection-card";
 import { EdgeAdjudicationCard } from "./edge-adjudication-card";
+import { LLMBlockDedupCard } from "./llm-block-dedup-card";
+import { LLMBlockZstdCard } from "./llm-block-zstd-card";
 import { LLMRecordsReclaim } from "./llm-records-reclaim";
 import { NoiseProfileCard } from "./noise-profile-card";
 import { OperatingModeCard } from "./operating-mode-card";
+import { QuarantineExtractorCard } from "./quarantine-extractor-card";
 import { RedactedModeCard } from "./redacted-mode-card";
 import { SsoCard } from "./sso-card";
+import { TaskScratchCompactionCard } from "./task-scratch-compaction-card";
 import { WafirCard } from "./wafir-card";
 import { YoloModeCard } from "./yolo-mode-card";
 
@@ -478,6 +483,8 @@ export default function SystemSettingsPage() {
         <WafirCard />
         <EdgeAdjudicationCard />
         <ClusteringCard />
+        <DeceptionDetectionCard />
+        <QuarantineExtractorCard />
         <DNSLogCard />
 
         <Card className="mb-4 break-inside-avoid md:mb-6">
@@ -1107,6 +1114,12 @@ export default function SystemSettingsPage() {
             )}
           </CardContent>
         </Card>
+
+        <LLMBlockDedupCard canManage={canManageSecurity} />
+
+        <LLMBlockZstdCard canManage={canManageSecurity} />
+
+        <TaskScratchCompactionCard canManage={canManageSecurity} />
 
         <Card className="mb-4 break-inside-avoid md:mb-6">
           <CardHeader>

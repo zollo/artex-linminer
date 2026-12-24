@@ -116,6 +116,14 @@ type Server struct {
 	// free slots off the same snapshot and over-promote past the limit.
 	concMu sync.Mutex
 
+	// scratchMu serializes task-workspace scratch compaction / rehydration (Phase B
+	// of the storage-efficiency design, scratch_compact.go) so the background sweeper,
+	// a revive's rehydrate hook, and the startup reconciler never touch one task's
+	// files or marker at once. Held only across one task; never held with concMu in the
+	// reverse order (admit holds concMu then takes scratchMu; the sweeper takes only
+	// scratchMu), so there is no lock cycle.
+	scratchMu sync.Mutex
+
 	readyPG readyCache
 
 	cfgMu     sync.Mutex
@@ -662,11 +670,17 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 	// Fill the tool cache for any enabled MCP that has none yet (notably the
 	// seeded browser MCP on first run). Async so it never blocks startup.
 	go s.discoverEmptyMCPsOnStartup()
+	// Finish or roll back any workspace compaction/rehydration a crash interrupted before
+	// a revive or the sweeper can touch those tasks' files.
+	s.reconcileTaskScratch()
 	s.restoreTaskRuntimes()
 	go s.reconcileConcurrency()
 	s.startTaskArchiveWorker()
 	s.startTaskRetentionSweeper()
 	s.startLLMRecordRetentionSweeper()
+	s.startLLMBlockDedupSweeper()
+	s.startLLMBlockZstdSweeper()
+	s.startTaskScratchCompactionSweeper()
 	s.backups = newBackupRegistry()
 	s.wireInterceptReviewer() // LLM fallback approval: commands that hit no interception rule go to the model for judgment
 	return s
@@ -1253,6 +1267,7 @@ func (s *Server) apiRoutes() *apiMux {
 	s.registerReporting(mux)
 	s.handle(mux, "GET /api/exploration/findings/{id}", perm.Authenticated, s.getFinding)
 	s.handle(mux, "GET /api/exploration/findings/{id}/lineage", perm.Authenticated, s.findingLineage)
+	s.handle(mux, "GET /api/exploration/findings/{id}/skills", perm.Authenticated, s.findingSkillUsage) // skills that fired for the intent that produced this finding
 	s.handle(mux, "GET /api/exploration/findings/{id}/attack-path", perm.Authenticated, s.findingAttackPath)
 	s.handle(mux, "POST /api/exploration/attack-path/infer", perm.Authenticated, s.inferAttackPath)
 	s.handle(mux, "POST /api/exploration/findings/dedupe", perm.Authenticated, s.dedupeFindings)
@@ -1265,6 +1280,9 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "GET /api/exploration/clusters", perm.Authenticated, s.listClusters)
 	s.handle(mux, "PATCH /api/exploration/clusters/{id}", perm.Authenticated, s.setClusterStatus)
 	s.handle(mux, "POST /api/exploration/clusters/{id}/synthesize", perm.Authenticated, s.synthesizeCluster)
+	s.handle(mux, "GET /api/exploration/deception/suspects", perm.Authenticated, s.listDeceptionSuspects)
+	s.handle(mux, "POST /api/exploration/quarantine/extract/eval", perm.Authenticated, s.quarantineExtractEval) // Tier 3 dual-LLM extractor eval (API-first, pre-wiring)
+	s.handle(mux, "GET /api/exploration/findings/{id}/deception", perm.Authenticated, s.findingDeception)       // per-finding decoy annotation (read-only)
 	s.handle(mux, "GET /api/exploration/findings/{id}/cluster", perm.Authenticated, s.findingClusterInfo)
 	s.handle(mux, "GET /api/exploration/attack-path/paths", perm.Authenticated, s.attackPaths)
 	s.handle(mux, "GET /api/exploration/wafir", perm.Authenticated, s.listWAFIRRules)
@@ -1441,6 +1459,7 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "POST /api/skills/upload", perm.Authenticated, s.fsUploadSkill)
 	s.handle(mux, "DELETE /api/skills/{name}", perm.Authenticated, s.fsDeleteSkill)
 	s.handle(mux, "GET /api/skills/missing", perm.Authenticated, s.fsMissingSkills)   // names of skills that were invoked but do not exist
+	s.handle(mux, "GET /api/skills/usage", perm.Authenticated, s.fsTaskSkillUsage)    // which skills one task actually loaded (?task=ID)
 	s.handle(mux, "GET /api/skills/{name}/usage", perm.Authenticated, s.fsSkillUsage) // recent invocations of one skill
 	s.handle(mux, "PUT /api/skills/{name}/meta", perm.Authenticated, s.fsUpdateSkillMeta)
 	s.handle(mux, "POST /api/skills/{name}/dirs", perm.Authenticated, s.fsCreateDir)
@@ -3197,6 +3216,39 @@ func findingProvenanceInTask(contextTask *Task, findingTaskID *int64) (sourceTas
 // finding's node — the finding node + all its ancestors + edges among them — so
 // the detail page can show "how this finding was reached". Empty {nodes,edges}
 // when the finding has no node/task (e.g. the originating task was deleted).
+// findingSkillUsage lists which skills fired for the intent that produced one
+// finding — per-finding invocation attribution. It follows the finding's
+// producing intent (the intent --yields--> finding edge report_finding records)
+// into the always-on skill_usage ledger. The benchmark harness reads it to
+// confirm the owning exploit skill actually fired for the exact finding it is
+// credited on; a finding with no producing intent returns an empty list.
+func (s *Server) findingSkillUsage(w http.ResponseWriter, r *http.Request) {
+	id := int64(atoiDefault(r.PathValue("id"), 0))
+	if id <= 0 {
+		writeErr(w, 400, "bad finding id")
+		return
+	}
+	f, err := s.m.pg.GetFinding(id)
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	if f == nil {
+		writeErr(w, 404, "finding not found")
+		return
+	}
+	if f.NodeID == nil {
+		writeJSON(w, 200, map[string]any{"skills": []any{}})
+		return
+	}
+	skills, err := s.m.pg.SkillsForFindingNode(*f.NodeID)
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	writeJSON(w, 200, map[string]any{"skills": skills})
+}
+
 func (s *Server) findingLineage(w http.ResponseWriter, r *http.Request) {
 	id := int64(atoiDefault(r.PathValue("id"), 0))
 	if id <= 0 {
@@ -4823,6 +4875,11 @@ func (s *Server) settingsPayload() map[string]any {
 		"wafir_enabled":                 s.m.WAFIRGenerationEnabled(),
 		"edge_adjudication_enabled":     s.m.EdgeAdjudicationEnabled(),
 		"root_cause_clustering_enabled": s.m.RootCauseClusteringEnabled(),
+		"deception_detection_enabled":   s.m.DeceptionDetectionEnabled(),
+		"quarantine_extractor_enabled":  s.m.QuarantineExtractorEnabled(),
+		"llm_block_dedup_enabled":       s.m.LLMBlockDedupEnabled(),
+		"llm_block_zstd_enabled":        s.m.LLMBlockZstdEnabled(),
+		"task_scratch_compaction_days":  s.m.TaskScratchCompactionDays(),
 		"llm_record":                    s.m.LLMRecordEnabled(),
 		"web_search_enabled":            on,
 		"web_search_backend":            backend,
@@ -4968,10 +5025,19 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 		EdgeAdjudicationEnabled *bool `json:"edge_adjudication_enabled"`
 		// Root-cause clustering switch (default off). Read per cluster request.
 		RootCauseClusteringEnabled *bool `json:"root_cause_clustering_enabled"`
+		// Deception-suspected flag switch (default off). Read per suspects request.
+		DeceptionDetectionEnabled *bool `json:"deception_detection_enabled"`
+		// Quarantine-extractor switch (default off). Read per extraction request.
+		QuarantineExtractorEnabled *bool `json:"quarantine_extractor_enabled"`
+		// llm_records block-dedup switch (default off). Read live by the background dedup sweeper; converts aged inline payloads to content-addressed blocks. Off the write path.
+		LLMBlockDedupEnabled *bool `json:"llm_block_dedup_enabled"`
+		LLMBlockZstdEnabled  *bool `json:"llm_block_zstd_enabled"`
 		// Auto-archive retention window in days; 0 = off (disable auto-archive). Read live by the background sweeper, so a change applies on its next pass.
 		TaskRetentionDays *int `json:"task_retention_days"`
 		// llm_records prune window in days; 0 = off (keep forever). Read live by the background prune sweeper, so a change applies on its next pass. Trims stored rows only; does not stop new ones being recorded.
 		LLMRecordRetentionDays *int `json:"llm_record_retention_days"`
+		// Task workspace scratch-compaction window in days; 0 = off. Read live by the background compaction sweeper. Lossless + reversible: a compacted workspace is reassembled on resume.
+		TaskScratchCompactionDays *int `json:"task_scratch_compaction_days"`
 		// Vulnerability IM push global settings. The delivery engine re-reads all three every round, so changes
 		// take effect immediately with no agent rebuild or restart.
 		NotifyEnabled    *bool   `json:"notify_enabled"`
@@ -5006,7 +5072,7 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 	// rest of this endpoint is operator-accessible. Checked up front — if a
 	// non-manager sends any of these, nothing is written. (redacted_mode and the
 	// retention window today; SSO config joins this list in phase 2.)
-	if req.RedactedMode != nil || req.TaskRetentionDays != nil || req.LLMRecordRetentionDays != nil {
+	if req.RedactedMode != nil || req.TaskRetentionDays != nil || req.LLMRecordRetentionDays != nil || req.TaskScratchCompactionDays != nil {
 		mgr, err := s.isManager(r)
 		if err != nil {
 			writeErr(w, 503, errDataSourceUnavailable)
@@ -5178,6 +5244,35 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if req.DeceptionDetectionEnabled != nil {
+		// Read per suspects request; toggling applies to the next suspects call.
+		if err := s.m.SetDeceptionDetection(*req.DeceptionDetectionEnabled); err != nil {
+			writeErr(w, 500, err.Error())
+			return
+		}
+	}
+	if req.QuarantineExtractorEnabled != nil {
+		// Read per extraction request; toggling applies to the next extraction call.
+		if err := s.m.SetQuarantineExtractor(*req.QuarantineExtractorEnabled); err != nil {
+			writeErr(w, 500, err.Error())
+			return
+		}
+	}
+	if req.LLMBlockDedupEnabled != nil {
+		// The background dedup sweeper reads this live on its next tick; off the write path.
+		if err := s.m.SetLLMBlockDedup(*req.LLMBlockDedupEnabled); err != nil {
+			writeErr(w, 500, err.Error())
+			return
+		}
+	}
+	if req.LLMBlockZstdEnabled != nil {
+		// The background block-zstd compaction sweeper reads this live on its next tick; off
+		// the write path, and the reader decodes transparently.
+		if err := s.m.SetLLMBlockZstd(*req.LLMBlockZstdEnabled); err != nil {
+			writeErr(w, 500, err.Error())
+			return
+		}
+	}
 	if req.TaskRetentionDays != nil {
 		// 0 disables auto-archive; the sweeper reads this live on its next pass.
 		if err := s.m.SetTaskRetentionDays(*req.TaskRetentionDays); err != nil {
@@ -5188,6 +5283,13 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 	if req.LLMRecordRetentionDays != nil {
 		// 0 disables pruning; the prune sweeper reads this live on its next pass.
 		if err := s.m.SetLLMRecordRetentionDays(*req.LLMRecordRetentionDays); err != nil {
+			writeErr(w, 400, err.Error())
+			return
+		}
+	}
+	if req.TaskScratchCompactionDays != nil {
+		// 0 disables compaction; the compaction sweeper reads this live on its next pass.
+		if err := s.m.SetTaskScratchCompactionDays(*req.TaskScratchCompactionDays); err != nil {
 			writeErr(w, 400, err.Error())
 			return
 		}
