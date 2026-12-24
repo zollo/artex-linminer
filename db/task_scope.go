@@ -110,8 +110,20 @@ func (s *AssetStore) upsertTaskScopeResult(ts TaskScope) (bool, error) {
 	// (AddAutoScope). Rows already operator-approved, company grants and
 	// icp/keyword rows are left untouched. Taking the approved insert branch also
 	// clears expanded, exactly as a manual operator approval does.
+	operatorPromoted := false
 	if !ts.ApprovedByOperator && autoApproveScopeKind(ts.Kind) && s.autoApproveAgentScope() {
 		ts.ApprovedByOperator = true
+		operatorPromoted = true
+	}
+	// Provenance guard (firewall Tier 2, invariants 1 & 2): approved_by_operator is
+	// the sole scope input the enforced egress policy reads, so a row may hold it only
+	// when its provenance is operator or the switch above just promoted it. A row that
+	// reaches this chokepoint already flagged approved from a non-operator source,
+	// without that promotion, is forced to coverage-only — so target-/agent-derived
+	// data can never, by itself, reach the egress allowlist. No current caller produces
+	// that input; the guard is purely additive and keeps it that way.
+	if ts.ApprovedByOperator && !ScopeApprovalAllowed(ts.Source, operatorPromoted) {
+		ts.ApprovedByOperator = false
 	}
 	var domainVal, netVal, companyVal, valueVal any
 	if ts.Domain != "" {

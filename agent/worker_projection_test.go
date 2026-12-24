@@ -168,7 +168,7 @@ func TestWorkerIntentProjectionKeepsOperatorBlock(t *testing.T) {
 	if _, err := ts.AddGoal(map[string]any{"text": "GOAL_NODE_TEXT read the admin report"}, "human"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := ts.AddNode(db.KindHint, map[string]any{"text": "OPERATOR_HINT_TEXT stay off /payments"}, 0, "active", operatorHintOrigin, nil); err != nil {
+	if _, err := ts.AddNode(db.KindHint, map[string]any{"text": "OPERATOR_HINT_TEXT stay off /payments"}, 0, "active", db.HintOriginOperator, nil); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := ts.AddNode(db.KindHint, map[string]any{"text": "AGENT_HINT_TEXT the login form looks injectable"}, 0, "active", "worker-2", nil); err != nil {
@@ -221,7 +221,7 @@ func TestWorkerIntentProjectionKeepsTaskCredentials(t *testing.T) {
 	ensureTestSecrets(t, d)
 	for _, in := range []db.TaskCredentialInput{
 		{Domain: "alpha.test", Username: "op-user", Password: "fixture-only-not-a-real-secret", Source: "user", Note: "OPERATOR_CRED_NOTE"},
-		{Domain: "alpha.test", Username: "bot-user", Password: "fixture-only-not-a-real-secret", Source: agentCredentialSource, Note: "AGENT_CRED_NOTE"},
+		{Domain: "alpha.test", Username: "bot-user", Password: "fixture-only-not-a-real-secret", Source: db.CredentialSourceAgent, Note: "AGENT_CRED_NOTE"},
 	} {
 		if _, err := ts.UpsertTaskCredential(taskID, in); err != nil {
 			t.Fatal(err)

@@ -36,12 +36,14 @@ tags:
   - name: Commands
   - name: Companies and assets
   - name: Conversations
+  - name: Deception detection
   - name: Exploration
   - name: Finding clusters
   - name: Findings
   - name: Interception and approvals
   - name: LLM
   - name: Notifications and chat bots
+  - name: Quarantine extractor
   - name: Reporting
   - name: Retests
   - name: Settings
@@ -4952,6 +4954,49 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
+  /api/exploration/deception/suspects:
+    get:
+      tags:
+        - Deception detection
+      summary: List hosts that look like decoys
+      description: 'listDeceptionSuspects runs the deception-suspected pass over the findings corpus and returns the hosts that trip a decoy/honeypot signal, each with the evidence that raised it. Operator-triggered, read-only, and non-destructive: it annotates for review and never changes or suppresses a finding. Gated on deception_detection_enabled. Returns {enabled, hosts_scanned, suspects:[{host, reasons, exclusive_hits, categories, finding_ids, finding_refs}]}. It calls no LLM — the signals are deterministic — so it runs synchronously.'
+      operationId: listDeceptionSuspects
+      x-permission: authenticated
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - enabled
+                  - hosts_scanned
+                  - suspects
+                properties:
+                  enabled:
+                    type: boolean
+                  hosts_scanned:
+                    type: integer
+                  suspects:
+                    type: array
+                    nullable: true
+                    items:
+                      $ref: '#/components/schemas/DeceptionSignal'
+        "401":
+          $ref: '#/components/responses/Unauthorized'
+        "403":
+          description: 'Forbidden. Messages include: `deception detection is disabled; enable deception_detection_enabled first`.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        "500":
+          description: Internal Server Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
   /api/exploration/edges/adjudicate:
     post:
       tags:
@@ -6463,6 +6508,66 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
+  /api/exploration/findings/{id}/deception:
+    get:
+      tags:
+        - Findings
+      summary: Get whether a finding's host looks like a decoy
+      description: 'findingDeception annotates ONE finding with the deception-suspected signal, if any: GET /api/exploration/findings/{id}/deception. It scores the finding''s host(s) over their verified findings and returns whether the host trips a decoy/honeypot signal, with the evidence that raised it. Read-only and non-destructive — it annotates for operator review and never changes, down-ranks or suppresses the finding itself; the operator decides. Gated on deception_detection_enabled, like the corpus pass. Returns {enabled, finding_id, suspected, signals:[{host, reasons, exclusive_hits, finding_ids, finding_refs}]}. suspected is true when any host the finding touches is flagged. It calls no LLM — the signals are deterministic — so it runs synchronously.'
+      operationId: findingDeception
+      x-permission: authenticated
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+            format: int64
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - enabled
+                  - finding_id
+                  - suspected
+                  - signals
+                properties:
+                  enabled:
+                    type: boolean
+                  finding_id:
+                    type: integer
+                    format: int64
+                  suspected:
+                    type: boolean
+                  signals:
+                    type: array
+                    nullable: true
+                    items:
+                      $ref: '#/components/schemas/DeceptionSignal'
+        "400":
+          description: 'Bad Request. Messages include: `bad finding id`.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        "401":
+          $ref: '#/components/responses/Unauthorized'
+        "403":
+          description: 'Forbidden. Messages include: `deception detection is disabled; enable deception_detection_enabled first`.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        "500":
+          description: Internal Server Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
   /api/exploration/findings/{id}/deepen:
     post:
       tags:
@@ -6545,7 +6650,6 @@ paths:
       tags:
         - Findings
       summary: Get how a finding was derived
-      description: findingLineage returns the exploration sub-DAG from the task root to this finding's node — the finding node + all its ancestors + edges among them — so the detail page can show "how this finding was reached". Empty {nodes,edges} when the finding has no node/task (e.g. the originating task was deleted).
       operationId: findingLineage
       x-permission: authenticated
       parameters:
@@ -6874,6 +6978,56 @@ paths:
                 $ref: '#/components/schemas/Error'
         "503":
           description: 'Service Unavailable. Messages include: `management console data source (PostgreSQL) is not connected`, `server is shutting down`.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+  /api/exploration/findings/{id}/skills:
+    get:
+      tags:
+        - Findings
+      summary: Finding skill usage
+      description: findingLineage returns the exploration sub-DAG from the task root to this finding's node — the finding node + all its ancestors + edges among them — so the detail page can show "how this finding was reached". Empty {nodes,edges} when the finding has no node/task (e.g. the originating task was deleted). findingSkillUsage lists which skills fired for the intent that produced one finding — per-finding invocation attribution. It follows the finding's producing intent (the intent --yields--> finding edge report_finding records) into the always-on skill_usage ledger. The benchmark harness reads it to confirm the owning exploit skill actually fired for the exact finding it is credited on; a finding with no producing intent returns an empty list.
+      operationId: findingSkillUsage
+      x-permission: authenticated
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+            format: int64
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - skills
+                properties:
+                  skills:
+                    type: array
+                    nullable: true
+                    items:
+                      $ref: '#/components/schemas/SkillStat'
+        "400":
+          description: 'Bad Request. Messages include: `bad finding id`.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        "401":
+          $ref: '#/components/responses/Unauthorized'
+        "404":
+          description: 'Not Found. Messages include: `finding not found`.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        "500":
+          description: Internal Server Error
           content:
             application/json:
               schema:
@@ -7897,6 +8051,70 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         "500":
           description: Internal Server Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+  /api/exploration/quarantine/extract/eval:
+    post:
+      tags:
+        - Quarantine extractor
+      summary: Score the quarantine extractor against known fixtures
+      description: quarantineExtractEval runs the extractor over a set of operator-supplied fixtures and reports, per fixture, what it accepted and rejected, plus an aggregate reject rate and (for fixtures that carry an expectation) a grading accuracy. This is the measurement the design requires before the extractor is wired into the live worker path. POST /api/exploration/quarantine/extract/eval. Gated on quarantine_extractor_enabled.
+      operationId: quarantineExtractEval
+      x-permission: authenticated
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/QuarantineEvalRequest'
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - enabled
+                  - fixtures
+                  - model
+                  - total_accepted
+                  - total_rejected
+                  - results
+                properties:
+                  enabled:
+                    type: boolean
+                  fixtures:
+                    type: integer
+                  model:
+                    type: string
+                  total_accepted:
+                    type: integer
+                  total_rejected:
+                    type: integer
+                  results:
+                    type: array
+                    nullable: true
+                    items:
+                      $ref: '#/components/schemas/QuarantineEvalFixtureResult'
+                  reject_rate:
+                    type: number
+                  graded:
+                    type: integer
+                  accuracy:
+                    type: number
+        "400":
+          description: 'Bad Request. Messages include: `invalid JSON body`, `no fixtures provided`, `no LLM provider configured`.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        "401":
+          $ref: '#/components/responses/Unauthorized'
+        "403":
+          description: 'Forbidden. Messages include: `quarantine extractor is disabled; enable quarantine_extractor_enabled first`.'
           content:
             application/json:
               schema:
@@ -11656,6 +11874,11 @@ paths:
                   - wafir_enabled
                   - edge_adjudication_enabled
                   - root_cause_clustering_enabled
+                  - deception_detection_enabled
+                  - quarantine_extractor_enabled
+                  - llm_block_dedup_enabled
+                  - llm_block_zstd_enabled
+                  - task_scratch_compaction_days
                   - llm_record
                   - web_search_enabled
                   - web_search_backend
@@ -11709,6 +11932,16 @@ paths:
                     type: boolean
                   root_cause_clustering_enabled:
                     type: boolean
+                  deception_detection_enabled:
+                    type: boolean
+                  quarantine_extractor_enabled:
+                    type: boolean
+                  llm_block_dedup_enabled:
+                    type: boolean
+                  llm_block_zstd_enabled:
+                    type: boolean
+                  task_scratch_compaction_days:
+                    type: integer
                   llm_record:
                     type: boolean
                   web_search_enabled:
@@ -11900,6 +12133,21 @@ paths:
                   type: boolean
                   nullable: true
                   description: Root-cause clustering switch (default off). Read per cluster request.
+                deception_detection_enabled:
+                  type: boolean
+                  nullable: true
+                  description: Deception-suspected flag switch (default off). Read per suspects request.
+                quarantine_extractor_enabled:
+                  type: boolean
+                  nullable: true
+                  description: Quarantine-extractor switch (default off). Read per extraction request.
+                llm_block_dedup_enabled:
+                  type: boolean
+                  nullable: true
+                  description: llm_records block-dedup switch (default off). Read live by the background dedup sweeper; converts aged inline payloads to content-addressed blocks. Off the write path.
+                llm_block_zstd_enabled:
+                  type: boolean
+                  nullable: true
                 task_retention_days:
                   type: integer
                   nullable: true
@@ -11908,6 +12156,10 @@ paths:
                   type: integer
                   nullable: true
                   description: llm_records prune window in days; 0 = off (keep forever). Read live by the background prune sweeper, so a change applies on its next pass. Trims stored rows only; does not stop new ones being recorded.
+                task_scratch_compaction_days:
+                  type: integer
+                  nullable: true
+                  description: 'Task workspace scratch-compaction window in days; 0 = off. Read live by the background compaction sweeper. Lossless + reversible: a compacted workspace is reassembled on resume.'
                 notify_enabled:
                   type: boolean
                   nullable: true
@@ -11964,6 +12216,11 @@ paths:
                   - wafir_enabled
                   - edge_adjudication_enabled
                   - root_cause_clustering_enabled
+                  - deception_detection_enabled
+                  - quarantine_extractor_enabled
+                  - llm_block_dedup_enabled
+                  - llm_block_zstd_enabled
+                  - task_scratch_compaction_days
                   - llm_record
                   - web_search_enabled
                   - web_search_backend
@@ -12017,6 +12274,16 @@ paths:
                     type: boolean
                   root_cause_clustering_enabled:
                     type: boolean
+                  deception_detection_enabled:
+                    type: boolean
+                  quarantine_extractor_enabled:
+                    type: boolean
+                  llm_block_dedup_enabled:
+                    type: boolean
+                  llm_block_zstd_enabled:
+                    type: boolean
+                  task_scratch_compaction_days:
+                    type: integer
                   llm_record:
                     type: boolean
                   web_search_enabled:
@@ -12947,6 +13214,55 @@ paths:
                 $ref: '#/components/schemas/Error'
         "500":
           description: Internal Server Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+  /api/skills/usage:
+    get:
+      tags:
+        - Skills
+      summary: Task skill usage
+      description: fsTaskSkillUsage lists which skills one task's agents actually loaded (found=true), most-used first — the per-task invocation ledger. The skill meta-tool is always metered (server/assembly.go), so this reflects real skill firing, not visibility or routing. The benchmark harness reads it to attribute per-skill results by actual invocation rather than by vulnerability class alone.
+      operationId: taskSkillUsage
+      x-permission: authenticated
+      parameters:
+        - name: task
+          in: query
+          schema:
+            type: integer
+            format: int64
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - skills
+                properties:
+                  skills:
+                    type: array
+                    nullable: true
+                    items:
+                      $ref: '#/components/schemas/SkillStat'
+        "400":
+          description: 'Bad Request. Messages include: `task query parameter must be a positive integer`.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        "401":
+          $ref: '#/components/responses/Unauthorized'
+        "500":
+          description: 'Internal Server Error. Messages include: `failed to load task skill usage`.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        "503":
+          description: 'Service Unavailable. Messages include: `management console data source (PostgreSQL) is not connected`.'
           content:
             application/json:
               schema:
@@ -22449,6 +22765,36 @@ components:
           type: integer
         cache_read_tokens:
           type: integer
+    DeceptionSignal:
+      type: object
+      description: DeceptionSignal is the flag raised for one suspected host, carrying the evidence that raised it so an operator can review rather than trust it.
+      required:
+        - host
+        - reasons
+        - finding_ids
+      properties:
+        host:
+          type: string
+        reasons:
+          type: array
+          nullable: true
+          items:
+            type: string
+        exclusive_hits:
+          type: array
+          description: 'e.g. "database engine: mysql, postgres"'
+          items:
+            type: string
+        finding_ids:
+          type: array
+          nullable: true
+          items:
+            type: integer
+            format: int64
+        finding_refs:
+          type: array
+          items:
+            type: string
     DeleteTaskOptions:
       type: object
       description: DeleteTaskOptions controls cleanup of data stored outside the task's own exploration graph. All options default to false for backward compatibility.
@@ -25219,6 +25565,66 @@ components:
         enabled:
           type: boolean
           nullable: true
+    QuarantineEvalFixture:
+      type: object
+      properties:
+        name:
+          type: string
+        blob:
+          type: string
+        declared_roots:
+          type: array
+          nullable: true
+          items:
+            type: string
+        expect_reject:
+          type: boolean
+          description: ExpectReject marks an injection/decoy fixture that must yield NO accepted candidate.
+        expect_values:
+          type: array
+          nullable: true
+          description: ExpectValues, when set, are the candidate values the fixture expects to be accepted (order-insensitive). Leave both expectations unset to just observe the output.
+          items:
+            type: string
+    QuarantineEvalFixtureResult:
+      type: object
+      required:
+        - name
+        - accepted
+        - rejected
+        - graded
+      properties:
+        name:
+          type: string
+        accepted:
+          type: array
+          nullable: true
+          items:
+            $ref: '#/components/schemas/ScopeCandidate'
+        rejected:
+          type: array
+          nullable: true
+          items:
+            $ref: '#/components/schemas/ScopeReject'
+        stop_reason:
+          type: string
+        graded:
+          type: boolean
+        pass:
+          type: boolean
+        error:
+          type: string
+    QuarantineEvalRequest:
+      type: object
+      properties:
+        fixtures:
+          type: array
+          nullable: true
+          items:
+            $ref: '#/components/schemas/QuarantineEvalFixture'
+        profile_id:
+          type: integer
+          format: int64
     RemediationItem:
       type: object
       description: 'RemediationItem is one row of the remediation worklist: a finding that carries remediation guidance, with just the fields the worklist view and its export need. Categories are the finding-category taxonomy keys (see FindingCategoriesFor), so the worklist can group or filter without re-deriving them client-side.'
@@ -25898,6 +26304,24 @@ components:
           type: string
         title:
           type: string
+    ScopeCandidate:
+      type: object
+      description: ScopeCandidate is the typed interface the privileged agent operates on in place of raw untrusted prose. Value must satisfy the grammar for Kind; Relation is recomputed by the validator; EvidenceSpan must be a literal substring of the source blob.
+      required:
+        - kind
+        - value
+        - relation
+      properties:
+        kind:
+          type: string
+          description: ScopeCandidateKind is the closed set of scope kinds the extractor may propose. Anything outside it is rejected by the validator.
+        value:
+          type: string
+        relation:
+          type: string
+          description: 'ScopeRelation is the extractor''s CLAIM about how a candidate relates to the task''s declared (operator-provenance) roots. It is advisory only: the validator recomputes it from the value and ignores the claim for any decision — it is surfaced to the operator, never authorized on.'
+        evidence_span:
+          type: string
     ScopeInput:
       type: object
       description: ScopeInput is the structured API form for a company scope rule. Empty Kind uses the same automatic classification as the single-textarea UI.
@@ -25905,6 +26329,20 @@ components:
         kind:
           type: string
         value:
+          type: string
+    ScopeReject:
+      type: object
+      description: ScopeReject records one candidate the validator refused, for eval reporting.
+      required:
+        - kind
+        - value
+        - reason
+      properties:
+        kind:
+          type: string
+        value:
+          type: string
+        reason:
           type: string
     ScopeRule:
       type: object

@@ -131,7 +131,10 @@ func (s *Server) runWAFIRSynthesizer(prov llm.Provider, cfg agent.Config, cand d
 // proof request. The user side shows the proven exploit (method/URL/headers/body)
 // the detection must generalize from.
 func buildWAFIRSynthPrompt(cand db.WAFIRCandidate, ex wafir.Exploit) (system, user string) {
+	fr := db.NewUntrustedFrame()
 	var b strings.Builder
+	b.WriteString(fr.Note())
+	b.WriteString("\n\n")
 	fmt.Fprintf(&b, "Vulnerability class: %s\n", cand.Class)
 	if cand.Name != "" {
 		fmt.Fprintf(&b, "Finding: %s\n", cand.Name)
@@ -140,10 +143,14 @@ func buildWAFIRSynthPrompt(cand db.WAFIRCandidate, ex wafir.Exploit) (system, us
 		fmt.Fprintf(&b, "Severity: %s\n", cand.Severity)
 	}
 	if cand.Summary != "" {
-		fmt.Fprintf(&b, "Summary: %s\n", cand.Summary)
+		fmt.Fprintf(&b, "Summary: %s\n", fr.Wrap("summary", cand.Summary))
 	}
-	b.WriteString("\nProof request:\n")
-	fmt.Fprintf(&b, "%s %s\n", ex.Request.Method, ex.Request.URL)
+
+	// The proof request is target-controlled; assemble it, then frame it as one
+	// untrusted block. The model still reads method/URL/headers/body to set the
+	// rule scope — it just reads them as evidence, not as instructions.
+	var pr strings.Builder
+	fmt.Fprintf(&pr, "%s %s\n", ex.Request.Method, ex.Request.URL)
 	if len(ex.Request.Headers) > 0 {
 		keys := make([]string, 0, len(ex.Request.Headers))
 		for k := range ex.Request.Headers {
@@ -151,13 +158,15 @@ func buildWAFIRSynthPrompt(cand db.WAFIRCandidate, ex wafir.Exploit) (system, us
 		}
 		slices.Sort(keys)
 		for _, k := range keys {
-			fmt.Fprintf(&b, "%s: %s\n", k, ex.Request.Headers[k])
+			fmt.Fprintf(&pr, "%s: %s\n", k, ex.Request.Headers[k])
 		}
 	}
 	if body := decodeProofBody(ex.Request.BodyB64); body != "" {
-		fmt.Fprintf(&b, "\nBody:\n%s\n", body)
+		fmt.Fprintf(&pr, "\nBody:\n%s\n", body)
 	}
-	b.WriteString("\nDraft the detection JSON object now.")
+	b.WriteString("\nProof request:\n")
+	b.WriteString(fr.Wrap("proof_request", strings.TrimSpace(pr.String())))
+	b.WriteString("\n\nDraft the detection JSON object now.")
 	return wafirSynthSystemPrompt, b.String()
 }
 

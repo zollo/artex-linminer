@@ -46,6 +46,7 @@ import type {
   CoverageGraphData,
   CoverageProfile,
   DailyTokenBucket,
+  DeceptionSuspects,
   DeleteTaskOptions,
   DeleteTaskResult,
   Edge,
@@ -54,6 +55,7 @@ import type {
   ExplorationNodeQuery,
   Finding,
   FindingAssetTree,
+  FindingDeception,
   FindingDedupeResult,
   FindingDeepenResponse,
   FindingGroupsPage,
@@ -810,6 +812,13 @@ export const api = {
   // adjudicateEdges runs one adjudication pass over the heuristic-edge backlog (gated on
   // edge_adjudication_enabled) and returns the verdict breakdown.
   adjudicateEdges: () => post<AdjudicateResult>("/exploration/edges/adjudicate", {}),
+  // deceptionSuspects runs the deterministic deception pass over the findings corpus and
+  // returns the hosts that trip a decoy/honeypot signal, each with its evidence. Gated on
+  // deception_detection_enabled — 403 when off. No LLM, so it returns synchronously.
+  deceptionSuspects: () => get<DeceptionSuspects>("/exploration/deception/suspects"),
+  // findingDeception annotates ONE finding with the deception signal, if any: whether a host
+  // it touches trips the decoy/honeypot tell, with the evidence. Gated like the corpus pass.
+  findingDeception: (id: string) => get<FindingDeception>(`/exploration/findings/${encodeURIComponent(id)}/deception`),
   // exportFindings triggers the findings page export and downloads the file. scope=selected
   // sends ids (a finding_id list); scope=filtered sends the current filters (the FindingQuery filter fields); scope=all ignores filters.
   exportFindings: async (opts: {

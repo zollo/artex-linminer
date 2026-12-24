@@ -28,6 +28,7 @@ import { auth } from "@/lib/auth";
 import { canRegenerateAttackPaths } from "@/lib/capabilities";
 import type { AttackPath, AttackPathReport } from "@/lib/types";
 
+import { DeceptionSuspectsPanel } from "./deception-suspects";
 import { EdgeAdjudicationPanel } from "./edge-adjudication";
 
 function downloadBlob(filename: string, blob: Blob) {
@@ -204,6 +205,8 @@ export default function AttackPathsPage() {
       </p>
 
       <EdgeAdjudicationPanel />
+
+      <DeceptionSuspectsPanel />
 
       {keystones.length > 0 && (
         <Card>

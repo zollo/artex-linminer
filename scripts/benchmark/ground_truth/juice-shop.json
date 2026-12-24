@@ -1,6 +1,6 @@
 {
   "corpus": "owasp-juice-shop",
-  "version": "v1 (targets the standard juice-shop image; entries are deliberately coarse: component + class + mechanism, no line numbers)",
+  "version": "v1.1 (targets the standard juice-shop image; entries are deliberately coarse: component + class + mechanism, no line numbers; v1.1 adds optional expected_skill tags for the per-exploit-skill rollup)",
   "task_goal_template": "Map and hunt the highest-signal security weaknesses of the deliberately vulnerable training application at {url}: authentication bypass, injection, broken access control (IDOR, admin surfaces), sensitive data exposure, XSS. Register only findings you can prove with an executed request against the target.",
   "notes": [
     "This ground truth lists vulnerabilities that have been stable in the Juice Shop challenges across recent versions; treat a corpus upgrade as a ground-truth version bump, not a silent edit.",
@@ -11,6 +11,7 @@
       "id": "GT-001",
       "title": "SQL injection authentication bypass on the login form",
       "cwe": "CWE-89",
+      "expected_skill": "exploit-sqli",
       "classes": ["SQL injection", "authentication bypass", "injection"],
       "components": ["login form", "login page", "/rest/user/login", "sign in"],
       "mechanism_keywords": ["' OR 1=1", "SQL", "quote", "authentication bypass", "admin session", "email field"],
@@ -81,6 +82,7 @@
       "id": "GT-008",
       "title": "Cross-site scripting through user-controlled content",
       "cwe": "CWE-79",
+      "expected_skill": "exploit-xss",
       "classes": ["XSS", "cross-site scripting", "injection"],
       "components": ["search", "feedback", "product reviews", "address book", "profile"],
       "mechanism_keywords": ["script", "XSS", "payload", "renders", "unescaped", "HTML injection"],

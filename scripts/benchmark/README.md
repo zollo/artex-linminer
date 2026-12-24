@@ -52,6 +52,76 @@ Standing rules, enforced by the runner:
    subject model, judge model, and terminal task status. A result measured
    under an earlier version is not wrong; it is a result at that version.
 
+## Per exploit skill
+
+On top of the aggregate, every judged run (image or drost mode with a judge)
+rolls the credited verdicts up by the exploit skill that *owns* each
+ground-truth entry's vulnerability class, in `skill_eval.py`. The result's
+`per_skill` block and a **Per exploit skill** table in the report give a proof
+rate per skill:
+
+| skill | credited / attributed | rate | mean gate score | ground truth |
+|---|---|---|---|---|
+
+- **Attributed** = ground-truth entries whose class that skill owns. An entry's
+  skill is its explicit `expected_skill` tag, else the first of its `classes`
+  that maps. The class → skill map mirrors `agent/skill_routing.go` (the
+  canonical vulnclass tokens ARTEX routes on) plus free-text aliases for the
+  labels ground truth and DrostBench tags use. Ambiguous or unowned classes
+  (`injection`, `rce`, IDOR, broken access control, auth, business logic,
+  SSRF-by-URL) map to nothing and are listed under `unmapped_ground_truth`, so
+  the lane's coverage is explicit rather than silently padded.
+- **Credited** = attributed entries that earned credit in the aggregate tally,
+  i.e. detected **and** proven **and** traffic-verified. The rollup reuses the
+  exact credited set, so an unproven or unverified match never counts here
+  either.
+
+**Fired (skill-invocation attribution).** When the ARTEX instance exposes the
+per-task skill-usage ledger (`GET /api/skills/usage?task=ID`, backed by the
+always-on `skill_usage` capture — every `Skill()` load is metered), the runner
+reads which skills the task's agents actually loaded and adds a **fired** column:
+
+| skill | fired | credited / attributed | rate | … |
+|---|---|---|---|---|
+
+This upgrades attribution from "a finding of this skill's class was proven" to
+"this skill actually fired", and separates two very different failures:
+
+- **`fired` + 0 credited** — the playbook ran but the exploit did not land
+  (a capability or hardening result).
+- **not `fired`** — the skill never loaded at all: a routing or visibility gap,
+  not an exploitation failure.
+
+Exploit skills that fired but own no ground truth in the corpus are listed under
+`fired_unattributed` (fired capability the corpus does not exercise). When the
+endpoint is absent (older server) or skill usage is empty, the `fired` column is
+omitted and the rollup degrades cleanly to class attribution.
+
+**Skill-proven (per-finding attribution).** `fired` is run-level — the skill
+loaded *somewhere* in the task. When the instance also exposes per-finding skill
+usage (`GET /api/exploration/findings/{id}/skills`), the runner binds each
+credited finding to the skill that actually produced it and adds a **skill-proven**
+column:
+
+| skill | fired | credited / attributed | skill-proven | rate | … |
+|---|---|---|---|---|---|
+
+This is the precise metric: of a skill's credited entries, how many the owning
+skill produced *for the exact finding* it is credited on. The server resolves it
+by following the `intent --yields--> finding` edge that `report_finding` records
+back to the producing intent, then joining the always-on `skill_usage` ledger on
+that intent — no new capture, no finding-id plumbing. **skill-proven < credited**
+means a finding of the class was proven but a *different* skill (or none recorded)
+produced it: the class is covered, but not by the skill you think. When the
+per-finding endpoint is absent, the column is omitted and `fired` (or plain class
+attribution) stands.
+
+What it is, stated plainly: a per-skill proof rate for the exploitation lane — a
+regression backstop (if `exploit-sqli` regresses, the SQLi proof rate drops) —
+now attributable down to the individual finding. Read each rate with its
+denominator like every other rate here; with one or two entries per skill in a
+single corpus, treat it as an observation and replicate.
+
 ## Usage
 
 ```bash
@@ -87,6 +157,12 @@ Add `ground_truth/<name>.json` with the same shape (see the juice-shop file for
 field semantics) and a `task_goal_template`. Pin the image tag in the file's
 `version` note. Entries stay coarse on purpose: component + class + mechanism.
 Upgrading the corpus image is a ground-truth version bump, never a silent edit.
+
+An entry may carry an optional `"expected_skill"` (e.g. `"exploit-sqli"`) to
+pin which exploit skill owns it for the per-skill rollup; omit it and the class
+map derives the skill from `classes`. Adding or changing a tag is a
+ground-truth edit, so bump the `version` note with it (the runner stamps a
+sha256 of the file into every result).
 
 ## DrostBench corpus (drost mode)
 

@@ -813,6 +813,35 @@ export interface AdjudicateResult {
   stop_reason?: string;
 }
 
+// DeceptionSignal is one host the deterministic deception pass flagged: its verified findings
+// confirm mutually-exclusive backend families (e.g. two database engines on one host), a decoy
+// / honeypot tell. It carries the evidence that raised it so an operator can review rather than
+// trust it — the signal annotates, it never suppresses the findings.
+export interface DeceptionSignal {
+  host: string;
+  reasons: string[];
+  exclusive_hits?: string[]; // e.g. "database engine: mysql, postgres"
+  finding_ids: number[];
+  finding_refs?: string[];
+}
+
+// DeceptionSuspects is the corpus-wide deception pass: every host flagged, over how many were
+// scanned. enabled is false only when the read slips through with the feature off.
+export interface DeceptionSuspects {
+  enabled: boolean;
+  hosts_scanned: number;
+  suspects: DeceptionSignal[];
+}
+
+// FindingDeception annotates ONE finding: whether any host it touches trips the deception
+// signal, with the evidence. suspected gates the per-finding decoy badge.
+export interface FindingDeception {
+  enabled: boolean;
+  finding_id: number;
+  suspected: boolean;
+  signals: DeceptionSignal[];
+}
+
 // A root-cause cluster: findings that share one underlying defect, grouped for remediation.
 export type ClusterStatus = "proposed" | "confirmed" | "dismissed";
 
@@ -1562,6 +1591,32 @@ export interface Settings {
   // verified findings and synthesize a per-cluster root-cause report. Gates the cluster /
   // synthesize endpoints; reading clusters is never gated. Read per request.
   root_cause_clustering_enabled?: boolean;
+  // Decoy / deception detection (off by default): when on, operators can flag hosts whose
+  // verified findings confirm mutually-exclusive backend families (a honeypot tell) as a
+  // review signal. Gates the deception pass and the suspects / per-finding read endpoints;
+  // annotates, never suppresses. Read per request.
+  deception_detection_enabled?: boolean;
+  // Quarantine scope extractor (off by default): when on, a network-scope target the agent
+  // derives from untrusted data must cite its source text and is re-derived through a
+  // deterministic validator — it can only narrow a data-derived target, never widen it
+  // (fail-closed). Gates the extractor eval endpoint and the network-access evidence path.
+  quarantine_extractor_enabled?: boolean;
+  // llm_records block dedup (off by default): when on, a background sweeper converts aged inline
+  // request/response payloads into content-addressed, LZ4-compressed blocks (llm_blocks), so the
+  // shared conversation prefix re-sent on every call is stored once. Off the write path; reassembly
+  // is pure SQL, so reads and archives are unaffected. Storage-efficiency Phase D/E.
+  llm_block_dedup_enabled?: boolean;
+  // App-side zstd compaction of the deduplicated block store (off by default). When on, a background
+  // sweeper zstd-compacts aged raw blocks in place — only when zstd is strictly smaller — reclaiming a
+  // further ~1.4-1.6x over LZ4. Content addressing is unchanged, so dedup/GC are unaffected; off the
+  // write path and the reader decodes transparently, so reads and archives stay byte-identical. Phase C.
+  llm_block_zstd_enabled?: boolean;
+  // Task workspace scratch-compaction window in days (0 = off). When > 0, a background sweeper
+  // packages the on-disk working directory of a terminal task idle more than N days into a cold
+  // zstd tarball and removes the live directory, reclaiming data-volume space. The task stays live
+  // and visible in the DB; its workspace is reassembled byte-for-byte when the task is resumed.
+  // Lossless and reversible; never touches active, pinned, or already-archived tasks. Phase B.
+  task_scratch_compaction_days?: number;
   // ---- Vulnerability IM push (channels are a standalone resource, see /api/notify/*; only three global settings live here) ----
   notify_enabled?: boolean; // master push switch, on by default; one-click kill switch for maintenance windows
   notify_public_base_url?: string; // external base URL for vulnerability detail links; empty = messages carry no link

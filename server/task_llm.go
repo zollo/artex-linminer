@@ -799,9 +799,10 @@ func (s *Server) agentsForTask(t *Task) *taskAgentBundle {
 	window := workerRuntime.CompactionWindow()
 	wk := agent.NewWorker(workerRuntime, "task-router", s.m.dir, tx, window, s.agentMaxTurns("worker"))
 	wk.SetFindingRecorder(s.evidenceStore())
-	wk.SetTriageClient(s.triageClient())        // advisory dedup on report_finding (nil = off)
-	wk.SetCorpusBrief(s.m.CorpusBriefEnabled()) // corpus-aware worker context (setting; ARTEX_CORPUS_BRIEF fallback)
-	s.applyTriageThreshold()                    // stored suppression threshold (cheap, idempotent)
+	wk.SetTriageClient(s.triageClient())               // advisory dedup on report_finding (nil = off)
+	wk.SetCorpusBrief(s.m.CorpusBriefEnabled())        // corpus-aware worker context (setting; ARTEX_CORPUS_BRIEF fallback)
+	wk.SetQuarantine(s.m.QuarantineExtractorEnabled()) // Tier-3: network_access validates data-derived hosts via the quarantine extractor (default-off)
+	s.applyTriageThreshold()                           // stored suppression threshold (cheap, idempotent)
 	wk.SetCompactionWindowResolver(workerRuntime.CompactionWindow)
 	wk.SetNonStreaming(workerRuntime.nonStreaming) // per the task's currently active profile streaming switch (read every turn)
 	wk.SetMaxTokens(workerRuntime.maxTokens)       // as above, the output cap also follows the currently active profile

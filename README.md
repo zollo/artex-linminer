@@ -34,6 +34,23 @@ tools stop at one question — *can this be exploited?* — but ARTEX070 is buil
 defender has to answer next: *is it really fixed?* and *how do I hold the line until it is?* The
 offensive run doesn't just find the hole; it produces the defenses you deploy against it.
 
+### Exploitation that proves, not just detects
+
+A scanner hit, a reflected error, a 500 — those are **leads, not findings**. ARTEX070 ships a set of
+**black-box exploitation skills** that take a lead, or a parameter you control, and *prove* the
+vulnerability with reproducible, evidence-bound proof: SQL injection, XSS, command injection,
+template injection (SSTI), path traversal / LFI, SSRF, insecure deserialization, and header
+injection. Each skill carries the technique playbook **and** a strict proof discipline — a
+controlled true/false differential, a bounded timing delta, or a single benign marker is the
+*required* proof, while destructive or data-exfiltrating payloads stay off-limits. The exit bar is a
+finding whose proving exchange is bound as evidence and passes server-side verification, not a
+model's say-so.
+
+Leads route to proof automatically: the agent maps a detection lead's vulnerability class to the
+skill that proves that class, so a discovered sink doesn't sit unexploited. And because that class
+vocabulary is the same one WAFIR speaks, a proven finding lines up directly with signed-rule
+synthesis — the exact exchange that confirms the bug is the proof that seeds the virtual patch.
+
 ### Proven exploit → portable WAF rule (WAFIR)
 
 **There is nothing else like this.** When ARTEX070 confirms a finding, it can synthesize a **WAFIR**
@@ -94,6 +111,12 @@ and both **off by default**:
   which leads the findings-summary export. A cluster never changes a finding; it shows where one fix
   retires many.
 
+Alongside these, an optional **deception / decoy pass** asks whether the *target* is lying: it flags
+hosts whose verified findings confirm mutually-exclusive backends — two database engines, or two
+operating systems, on one host — the tell of a honeypot or decoy. It is deterministic (no model),
+non-destructive, and off by default: flagged hosts surface on the Attack Paths page and a badge on the
+finding itself, annotating for operator review and never changing or suppressing a verdict.
+
 ### Built to run as a standing capability
 
 Not a one-off script: company/asset attribution with per-company scoped dashboards, a redacted
@@ -108,7 +131,11 @@ A tool that takes autonomous offensive actions inside *your* estate has to be au
 ARTEX070 ships security-reviewed and containment-hardened: **Docker-only, fail-closed isolation** (it
 refuses to start unless the unprivileged executor and sandbox are active), a **default-deny egress
 proxy**, a published backdoor / data-exfiltration audit, and **zero new dependencies vs upstream**
-with verifiable build provenance. If you point it at your own estate, read
+with verifiable build provenance. An optional **untrusted-data firewall** hardens the one place a
+scanned target can talk back: when the agent derives a new network-scope target from untrusted data, a
+**quarantine scope extractor** (off by default) forces it to cite the source text and re-derives the
+target through a deterministic validator that can only *narrow* a data-derived scope, never widen it —
+fail-closed, so a decoy page can't talk the agent into egressing somewhere new. If you point it at your own estate, read
 [Running it against your own estate](#running-it-against-your-own-estate) for the responsibilities
 that come with it.
 

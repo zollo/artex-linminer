@@ -172,6 +172,41 @@ ORDER BY COUNT(*) DESC, skill`, taskID)
 	return out, rows.Err()
 }
 
+// SkillsForFindingNode returns which skills fired for the intent that produced
+// one finding node — per-finding invocation attribution, newest/most-used first.
+// It follows the intent --yields--> finding edge that report_finding records
+// (see db/exploration.go) from the finding node back to its producing intent,
+// then joins the always-on skill_usage ledger on that intent's id. Only resolved
+// (found=true) calls count. A finding with no producing intent, or whose intent
+// loaded no skill, yields an empty list. A finding yielded by more than one intent
+// aggregates across all of them. Node ids are globally unique, so no exploration
+// scoping is needed.
+func (d *DB) SkillsForFindingNode(nodeID int64) ([]SkillStat, error) {
+	rows, err := d.Query(`
+SELECT su.skill, COUNT(*) AS calls, MAX(su.ts) AS last_used
+FROM exploration_edges e
+JOIN skill_usage su ON su.intent_id = e.src_id AND su.found
+WHERE e.dst_id = $1 AND e.rel = $2
+GROUP BY su.skill
+ORDER BY COUNT(*) DESC, su.skill`, nodeID, RelYields)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []SkillStat{}
+	for rows.Next() {
+		var s SkillStat
+		var lastUsed sql.NullTime
+		if err := rows.Scan(&s.Skill, &s.Calls, &lastUsed); err != nil {
+			return nil, err
+		}
+		s.Agents = []string{}
+		s.LastUsed = nullTimePtr(lastUsed)
+		out = append(out, s)
+	}
+	return out, rows.Err()
+}
+
 func scanSkillStat(rows *sql.Rows) (SkillStat, error) {
 	var s SkillStat
 	var agents string

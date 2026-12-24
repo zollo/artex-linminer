@@ -1269,6 +1269,30 @@ func (s *Server) fsMissingSkills(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"missing": missing})
 }
 
+// fsTaskSkillUsage lists which skills one task's agents actually loaded
+// (found=true), most-used first — the per-task invocation ledger. The skill
+// meta-tool is always metered (server/assembly.go), so this reflects real skill
+// firing, not visibility or routing. The benchmark harness reads it to attribute
+// per-skill results by actual invocation rather than by vulnerability class alone.
+func (s *Server) fsTaskSkillUsage(w http.ResponseWriter, r *http.Request) {
+	pg := s.pg(w)
+	if pg == nil {
+		return
+	}
+	taskID, err := strconv.ParseInt(r.URL.Query().Get("task"), 10, 64)
+	if err != nil || taskID <= 0 {
+		writeErr(w, 400, "task query parameter must be a positive integer")
+		return
+	}
+	calls, err := pg.SkillCallsByTask(taskID)
+	if err != nil {
+		slog.Error("[skills] failed to read per-task usage", "task", taskID, "err", err)
+		writeErr(w, 500, "failed to load task skill usage")
+		return
+	}
+	writeJSON(w, 200, map[string]any{"skills": calls})
+}
+
 // cleanStrs trims each string and drops empties.
 func cleanStrs(in []string) []string {
 	out := make([]string, 0, len(in))

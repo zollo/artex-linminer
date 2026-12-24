@@ -137,7 +137,10 @@ func nonEmpty(s, fallback string) string {
 // severity, class, name, categories, assets) with its truncated summary beneath, so
 // the model can reason about reachability and capability without the full reports.
 func BuildChainReasonPrompt(cands []ChainCandidate) (system, user string) {
+	fr := NewUntrustedFrame()
 	var b strings.Builder
+	b.WriteString(fr.Note())
+	b.WriteString("\n\n")
 	b.WriteString("Findings under review:\n\n")
 	for _, c := range cands {
 		ref := c.RefCode
@@ -154,7 +157,7 @@ func BuildChainReasonPrompt(cands []ChainCandidate) (system, user string) {
 		}
 		b.WriteByte('\n')
 		if c.Summary != "" {
-			fmt.Fprintf(&b, "    %s\n", c.Summary)
+			fmt.Fprintf(&b, "    %s\n", fr.Wrap("summary", c.Summary))
 		}
 	}
 	return chainReasonSystemPrompt, b.String()

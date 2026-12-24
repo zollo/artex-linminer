@@ -225,7 +225,22 @@ type ToolSet struct {
 	// Wired for the main agent + cross-task orchestration; nil elsewhere → falls back
 	// to the bare notify.
 	notifyHint func(origin string, texts []string)
+	// quarantineExtract, when non-nil, is the dual-LLM quarantine extractor (Tier 3 of
+	// the untrusted-data firewall), wired by the worker when quarantine_extractor_enabled
+	// is on. It runs a TOOL-LESS unprivileged model over an untrusted blob and returns the
+	// typed, VALIDATED scope candidates (db.ValidateScopeCandidate is the deterministic
+	// boundary). network_access uses it to require that a data-derived host it is about to
+	// propose was actually extracted from the cited evidence; a host the extractor does not
+	// substantiate is dropped. nil = Tier-3 wiring off; network_access is byte-for-byte as
+	// before — it neither advertises nor reads the evidence field. See network_access.go.
+	quarantineExtract QuarantineExtractFunc
 }
+
+// QuarantineExtractFunc runs the quarantine extractor over one untrusted blob (with the
+// task's operator-declared scope roots as relation context) and returns the accepted
+// (typed+validated) candidates and the rejects. Injected by the worker from its own LLM
+// provider; nil when the extractor is disabled.
+type QuarantineExtractFunc func(ctx context.Context, blob string, declaredRoots []string) (accepted []db.ScopeCandidate, rejected []db.ScopeReject, err error)
 
 // SetNotifyGoal wires the goal-add trigger callback (see ToolSet.notifyGoal). Set only
 // by the main-agent chat, so runtime-added goals are announced to the planner by name.

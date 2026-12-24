@@ -79,6 +79,10 @@ func (t *ToolSet) SetAssetStore(as *db.AssetStore, cs *db.CompanyStore) {
 	t.cs = cs
 }
 
+// SetQuarantineExtractor wires the Tier-3 quarantine extractor (see ToolSet.quarantineExtract
+// and network_access.go). nil disables it — the default, byte-for-byte unchanged behaviour.
+func (t *ToolSet) SetQuarantineExtractor(fn QuarantineExtractFunc) { t.quarantineExtract = fn }
+
 // assetInputItem is one element of the insert_assets "assets" array.
 type assetInputItem struct {
 	Type string `json:"type"` // root_domain|ip|subdomain|app|service|endpoint
