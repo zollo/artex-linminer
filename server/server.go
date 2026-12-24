@@ -75,6 +75,7 @@ type Server struct {
 	chatBridges *chatBridgeRunner // inbound chat bridges (issue #5); nil without PostgreSQL
 
 	backups *backupRegistry // in-flight database backup/restore jobs (db_backup.go)
+	pgDSN   string          // database URL for pg_dump/pg_restore, read before the scrub
 
 	// browser is the shared Chromium the operator can watch and take over
 	// (sharedbrowser.go); nil when turned off (-shared-browser=false).
@@ -664,6 +665,10 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 	// below can spawn a child process:
 	// restoring runtimes resumes workers that run shells, and MCP discovery starts
 	// stdio servers.
+	// The backup jobs need the database URL later, so keep it first.
+	if dsn, _, err := db.DSN(); err == nil {
+		s.pgDSN = dsn
+	}
 	if s.scrubSecrets {
 		ScrubSecretEnv()
 	}
