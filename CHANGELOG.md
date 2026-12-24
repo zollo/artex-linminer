@@ -6,6 +6,10 @@ A version heading may carry a short release-title summary after an em-dash — `
 
 ## [Unreleased]
 
+### Changed
+
+- **A finished task releases its sandbox.** The worker and egress proxy of a task that was done, failed or timed out kept running until the task was deleted or archived. On Kubernetes they kept counting against the namespace quota, so new tasks could fail while nothing was running. The panel now removes them about a minute after the last command, on the Docker and Kubernetes backends. The workspace stays, and a follow-up on the task gets a new sandbox with its first command; files in `/tmp` and the home directory do not carry over. Paused tasks keep their sandbox.
+
 ## [0.13.13.6] - 2026-12-24 — Storage efficiency: llm_records dedup, compression & workspace scratch compaction; deception-results UI
 
 ### Added

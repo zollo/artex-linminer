@@ -90,6 +90,14 @@ warning banner and records `sandbox=off` in every task event log):
 ARTEX_SANDBOX=off
 ```
 
+### Sandbox lifetime
+
+A task's worker and egress proxy start with its first command. The panel removes them about a
+minute after the last command once the task is done, failed or timed out, and at once when it is
+deleted or archived. A paused task keeps them, with its commands stopped. The workspace
+(`/workspace`) stays: a follow-up on a finished task gets a new worker with the same files there,
+but `/tmp`, the home directory and interactive shell sessions start empty.
+
 ### Tool availability in required mode
 
 Task commands use the tools installed in the worker image. The stock worker
